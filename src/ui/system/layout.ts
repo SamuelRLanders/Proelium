@@ -1,3 +1,4 @@
+import { footprintCells, type Building, type BuildingType } from "../../base/baseLayout";
 import { modelBounds, SHIP_MODELS } from "../../render/shipModels";
 import type { Fleet } from "../../sim/fleet";
 import { SHIP_CLASSES, type ShipClassId } from "../../sim/shipClasses";
@@ -7,11 +8,12 @@ import { SHIP_CLASSES, type ShipClassId } from "../../sim/shipClasses";
  * nothing here touches the sim. Angles are in degrees, clockwise (SVG's y axis points down).
  */
 
-export type StructureId = "hq" | "shipyard" | "solar" | "batteries" | "storage" | "fleet";
+export type StructureId = BuildingType | "fleet";
 
 export const STRUCTURE_NAMES: Readonly<Record<StructureId, string>> = {
   hq: "headquarters",
   shipyard: "construction facility",
+  lab: "behavior lab",
   solar: "solar panels",
   batteries: "batteries",
   storage: "storage",
@@ -19,44 +21,61 @@ export const STRUCTURE_NAMES: Readonly<Record<StructureId, string>> = {
 };
 
 /** Half the size of the square viewBox. Everything orbits inside this radius. */
-export const VIEW_HALF = 470;
+export const VIEW_HALF = 440;
 
 export const RADIUS = {
   star: 48,
-  solar: 110,
-  battery: 151,
-  storage: 205,
-  shipyard: 264,
-  hq: 328,
-  fleetInner: 398,
-  fleetOuter: 446,
+  fleetInner: 364,
+  fleetOuter: 410,
 } as const;
 
-/** Structures are drawn in small local units, then scaled up by these. */
-export const STRUCTURE_SCALE = { solar: 1.3, battery: 1.45, storage: 1.4, shipyard: 1.4, hq: 1.25 } as const;
-
 /**
- * Each ring is one rotating <g>. Speeds in degrees per second; negative turns counter-clockwise.
- * Fleet rings must turn clockwise, since ships are drawn nose-first in that direction.
+ * Each ring is one rotating <g>. The whole base turns as one rigid piece so buildings stay
+ * on the grid; the fleet lanes turn on their own. Degrees per second, clockwise.
  */
 export const RINGS = [
-  { name: "energy", speed: 2.6 },
-  { name: "storage", speed: -1.8 },
-  { name: "shipyard", speed: 1.4 },
-  { name: "hq", speed: -0.9 },
+  { name: "base", speed: 1.5 },
   { name: "fleetInner", speed: 3.2 },
   { name: "fleetOuter", speed: 4.4 },
 ] as const;
 
-export const RING = { energy: 0, storage: 1, shipyard: 2, hq: 3, fleetInner: 4, fleetOuter: 5 } as const;
+export const RING = { base: 0, fleetInner: 1, fleetOuter: 2 } as const;
 
-export const SOLAR_WINGS = [0, 60, 120, 180, 240, 300];
-/** Panel cells per wing, and the angle between neighbouring cells. */
-export const SOLAR_CELLS = 5;
-export const SOLAR_CELL_DEG = ((11 * STRUCTURE_SCALE.solar) / RADIUS.solar) * (180 / Math.PI);
-export const STORAGE_ANGLES = [25, 145, 265];
-export const SHIPYARD_ANGLE = 200;
-export const HQ_ANGLE = 35;
+// ---------- Base grid geometry ----------
+
+/** Hex size: center to corner. Pointy-top hexes, so the inradius is HEX_SIZE × √3 / 2. */
+export const HEX_SIZE = 17;
+const SQRT3 = Math.sqrt(3);
+
+/** Center of hex (q, r) in the base's rotating frame. */
+export function hexCenter(q: number, r: number): { x: number; y: number } {
+  return { x: HEX_SIZE * SQRT3 * (q + r / 2), y: HEX_SIZE * 1.5 * r };
+}
+
+/** Fractional axial coordinates of a point in the base's rotating frame. */
+export function pointToHex(x: number, y: number): { q: number; r: number } {
+  return { q: ((SQRT3 / 3) * x - y / 3) / HEX_SIZE, r: ((2 / 3) * y) / HEX_SIZE };
+}
+
+/** Nearest whole hex to fractional axial coordinates (cube rounding). */
+export function roundHex(q: number, r: number): [number, number] {
+  const s = -q - r;
+  let rq = Math.round(q);
+  let rr = Math.round(r);
+  const rs = Math.round(s);
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), ds = Math.abs(rs - s);
+  if (dq > dr && dq > ds) rq = -rr - rs;
+  else if (dr > ds) rr = -rq - rs;
+  return [rq, rr];
+}
+
+/** Corners of a hex centered at (cx, cy), clockwise from the upper right. Corner i to i+1 faces HEX_DIRS[i]. */
+export function hexCorners(cx: number, cy: number, size = HEX_SIZE): [number, number][] {
+  return Array.from({ length: 6 }, (_, i) => {
+    const a = ((60 * i - 30) * Math.PI) / 180;
+    return [cx + size * Math.cos(a), cy + size * Math.sin(a)];
+  });
+}
 
 /** Where a hover label attaches: a point on a ring, in that ring's rotating frame. */
 export interface Anchor {
@@ -68,13 +87,13 @@ export interface Anchor {
   label: string;
 }
 
-export const STRUCTURE_ANCHORS: Readonly<Record<Exclude<StructureId, "fleet">, Anchor[]>> = {
-  solar: SOLAR_WINGS.map((angle) => ({ ring: RING.energy, angle, r: RADIUS.solar, size: 11, label: STRUCTURE_NAMES.solar })),
-  batteries: SOLAR_WINGS.map((angle) => ({ ring: RING.energy, angle, r: RADIUS.battery, size: 15, label: STRUCTURE_NAMES.batteries })),
-  storage: STORAGE_ANGLES.map((angle) => ({ ring: RING.storage, angle, r: RADIUS.storage, size: 16, label: STRUCTURE_NAMES.storage })),
-  shipyard: [{ ring: RING.shipyard, angle: SHIPYARD_ANGLE, r: RADIUS.shipyard, size: 32, label: STRUCTURE_NAMES.shipyard }],
-  hq: [{ ring: RING.hq, angle: HQ_ANGLE, r: RADIUS.hq, size: 50, label: STRUCTURE_NAMES.hq }],
-};
+export function buildingAnchor(b: Building): Anchor {
+  const cells = footprintCells(b.type, b.q, b.r).map(([q, r]) => hexCenter(q, r));
+  const cx = cells.reduce((t, c) => t + c.x, 0) / cells.length;
+  const cy = cells.reduce((t, c) => t + c.y, 0) / cells.length;
+  const reach = Math.max(...cells.map((c) => Math.hypot(c.x - cx, c.y - cy))) + HEX_SIZE;
+  return { ring: RING.base, angle: (Math.atan2(cy, cx) * 180) / Math.PI, r: Math.hypot(cx, cy), size: reach, label: STRUCTURE_NAMES[b.type] };
+}
 
 // ---------- Fleet ----------
 

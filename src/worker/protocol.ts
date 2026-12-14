@@ -36,6 +36,10 @@ export interface Frame {
   missiles: Float32Array;
   /** Missile detonations since the previous frame: x, y, radius, team. */
   blasts: Float32Array;
+  /** Debris created since the previous frame: index, x, y, radius. Indices count up from 0. */
+  debrisAdded: Float32Array;
+  /** Debris destroyed since the previous frame (indices). */
+  debrisRemoved: Int32Array;
   /** The human player's unplaced groups. */
   stock: Fleet;
   aliveCount: [number, number];

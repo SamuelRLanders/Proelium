@@ -5,6 +5,7 @@ type Props = {
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
+  onEditLayout: () => void;
 };
 
 type MenuDialog = "account" | "settings" | "help";
@@ -13,7 +14,7 @@ type MenuDialog = "account" | "settings" | "help";
  * Menu button in the top-left corner. The menu itself is a terminal dialog like every other,
  * anchored under the button; its sub-dialogs stack on top of it.
  */
-export function MainMenu({ open, onToggle, onClose }: Props) {
+export function MainMenu({ open, onToggle, onClose, onEditLayout }: Props) {
   const [dialog, setDialog] = useState<MenuDialog | null>(null);
   const closeDialog = () => setDialog(null);
 
@@ -31,6 +32,7 @@ export function MainMenu({ open, onToggle, onClose }: Props) {
           placement="corner"
           onClose={onClose}
           actions={[
+            { name: "edit_layout", run: () => void onEditLayout() },
             { name: "sign_in", run: () => setDialog("account") },
             { name: "settings", run: () => setDialog("settings") },
             { name: "help", run: () => setDialog("help") },
@@ -63,12 +65,14 @@ export function MainMenu({ open, onToggle, onClose }: Props) {
           <dl className="term-readout term-help">
             <div><dt>headquarters</dt><dd>launch battles</dd></div>
             <div><dt>construction</dt><dd>build and prototype ships, edit your fleet</dd></div>
+            <div><dt>behavior lab</dt><dd>program how your ships behave in battle</dd></div>
             <div><dt>solar panels</dt><dd>harvest starlight</dd></div>
             <div><dt>batteries</dt><dd>store the energy the panels collect</dd></div>
             <div><dt>storage</dt><dd>hold materials for construction</dd></div>
             <div><dt>fleet</dt><dd>your ships, in orbit on the outer lanes</dd></div>
           </dl>
           <Comment>hover a structure to pause its orbit. click it to open it.</Comment>
+          <Comment>rearrange your base with edit_layout() in the menu: drag structures to new spots on the grid.</Comment>
         </TerminalDialog>
       )}
     </>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
-import { Battle, ENEMY, PLAYER, stateHash, type BattleSetup, type Input, type SpawnInput } from "./battle";
+import { Battle, DEBRIS_ARM_TICKS, DEBRIS_DAMAGE, ENEMY, PLAYER, stateHash, type BattleSetup, type Input, type SpawnInput } from "./battle";
 import { defaultFleet, emptyFleet, fleetCost, POINT_CAP } from "./fleet";
 import { Rng } from "./rng";
 
@@ -217,5 +217,91 @@ describe("Battle", () => {
       expect(cost).toBeLessThanOrEqual(POINT_CAP);
       expect(cost).toBeGreaterThan(POINT_CAP - 2);
     }
+  });
+
+  describe("debris", () => {
+    /** A battle already in its battle phase, with one player ship of each given class placed far from the enemy. */
+    function battleWith(classes: SpawnInput["classId"][]): Battle {
+      const fleet = { ...emptyFleet() };
+      for (const c of classes) fleet[c]++;
+      const b = new Battle(setup({ width: 12000, height: 7500, deployTicks: 1, playerFleet: fleet }));
+      classes.forEach((classId, k) => b.queue({ tick: 0, player: PLAYER, classId, x: 300, y: 300 + k * 400 }));
+      b.step();
+      b.step(); // battle phase: enemy deployed, grids built
+      expect(b.phase).toBe("battle");
+      return b;
+    }
+
+    it("leaves more debris from bigger ships", () => {
+      const pieces = (classId: SpawnInput["classId"]) => {
+        const b = battleWith([classId]);
+        const before = b.debrisCount;
+        b.hp[0] = 0.5;
+        // Kill it through the normal damage path.
+        (b as unknown as { damage(t: number, n: number): void }).damage(0, 1);
+        expect(b.alive[0]).toBe(0);
+        return b.debrisCount - before;
+      };
+      const drone = pieces("drone");
+      const fighter = pieces("fighter");
+      const frigate = pieces("frigate");
+      expect(drone).toBeGreaterThanOrEqual(1);
+      expect(fighter).toBeGreaterThan(drone);
+      expect(frigate).toBeGreaterThan(fighter);
+    });
+
+    it("damages a ship that hits it, destroying the piece", () => {
+      const b = battleWith(["heavyFighter"]);
+      const hp = b.hp[0]!;
+      b.addDebris(b.x[0]!, b.y[0]!, 3);
+      const d = b.debrisCount - 1;
+      b.darmed[d] = b.tick; // armed right away, so the ship can't slip clear first
+      b.step();
+      b.step();
+      expect(b.dalive[d]).toBe(0);
+      expect(b.alive[0]).toBe(1); // a heavy fighter survives
+      expect(b.hp[0]).toBe(hp - DEBRIS_DAMAGE);
+    });
+
+    it("destroys small ships that hit it", () => {
+      const b = battleWith(["interceptor"]);
+      b.addDebris(b.x[0]!, b.y[0]!, 2);
+      b.darmed[b.debrisCount - 1] = b.tick;
+      b.step();
+      b.step();
+      expect(b.alive[0]).toBe(0);
+    });
+
+    it("is harmless for a moment after it appears", () => {
+      const b = battleWith(["interceptor"]);
+      b.addDebris(b.x[0]!, b.y[0]!, 2);
+      for (let t = 0; t < DEBRIS_ARM_TICKS - 1; t++) b.step();
+      expect(b.alive[0]).toBe(1);
+    });
+
+    it("is steered around by ships flying toward it", () => {
+      // Wait until the ship is moving, then drop debris right in its path.
+      const flyAt = (steer: boolean) => {
+        const b = battleWith(["heavyFighter"]);
+        if (!steer) (b as unknown as { avoidDebris: () => Float64Array }).avoidDebris = () => new Float64Array(2);
+        for (let t = 0; t < 30; t++) b.step();
+        const sp = Math.sqrt(b.vx[0]! ** 2 + b.vy[0]! ** 2);
+        expect(sp).toBeGreaterThan(0);
+        b.addDebris(b.x[0]! + (b.vx[0]! / sp) * 70, b.y[0]! + (b.vy[0]! / sp) * 70, 4);
+        const d = b.debrisCount - 1;
+        b.darmed[d] = b.tick;
+        for (let t = 0; t < 60; t++) b.step();
+        return b.dalive[d] === 1;
+      };
+      expect(flyAt(false)).toBe(false); // flying straight, it would hit
+      expect(flyAt(true)).toBe(true);
+    });
+
+    it("stays deterministic", () => {
+      const a = run(setup(), deployInputs(), 2500);
+      const c = run(setup(), deployInputs(), 2500);
+      expect(a.debrisCount).toBeGreaterThan(0);
+      expect(stateHash(a)).toBe(stateHash(c));
+    });
   });
 });

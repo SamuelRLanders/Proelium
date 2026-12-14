@@ -2,20 +2,23 @@ import { fleetCost, fleetShipCount, POINT_CAP, type Fleet } from "../../sim/flee
 import { SHIP_CLASS_IDS } from "../../sim/shipClasses";
 import { ShipGlyph } from "../ShipGlyph";
 import { Comment, Readout, TerminalDialog } from "../TerminalDialog";
-import { SOLAR_WINGS, STORAGE_ANGLES, shipCountLabel, STRUCTURE_NAMES, type StructureId } from "./layout";
+import type { BaseLayout, BuildingType } from "../../base/baseLayout";
+import { shipCountLabel, STRUCTURE_NAMES, type StructureId } from "./layout";
 
 type Props = {
   id: StructureId;
   fleet: Fleet;
+  layout: BaseLayout;
   onClose: () => void;
   onBattle: () => void;
   onFleet: () => void;
 };
 
 /** Placeholder dialogs for each structure. Content comes later; the actions that exist work. */
-export function StructureDialog({ id, fleet, onClose, onBattle, onFleet }: Props) {
+export function StructureDialog({ id, fleet, layout, onClose, onBattle, onFleet }: Props) {
   const title = STRUCTURE_NAMES[id];
   const ships = fleetShipCount(fleet);
+  const count = (type: BuildingType) => layout.filter((b) => b.type === type).length;
   const fleetLine = `${ships} ships · ${fleetCost(fleet)} / ${POINT_CAP} pts`;
 
   switch (id) {
@@ -52,11 +55,19 @@ export function StructureDialog({ id, fleet, onClose, onBattle, onFleet }: Props
         </TerminalDialog>
       );
 
+    case "lab":
+      return (
+        <TerminalDialog title={title} onClose={onClose} actions={[{ name: "edit_doctrine" }, { name: "new_behavior" }]}>
+          <Comment>program how your ships behave in battle: fleet doctrine, squadron behaviors and ship roles.</Comment>
+          <Readout rows={[["doctrines", "—"], ["behaviors", "—"], ["roles", "—"]]} />
+        </TerminalDialog>
+      );
+
     case "solar":
       return (
         <TerminalDialog title={title} onClose={onClose} actions={[{ name: "add_panel" }]}>
           <Comment>harvests light from your star and feeds the batteries.</Comment>
-          <Readout rows={[["arrays", SOLAR_WINGS.length], ["output", "—"]]} />
+          <Readout rows={[["panels", count("solar")], ["output", "—"]]} />
         </TerminalDialog>
       );
 
@@ -64,7 +75,7 @@ export function StructureDialog({ id, fleet, onClose, onBattle, onFleet }: Props
       return (
         <TerminalDialog title={title} onClose={onClose} actions={[{ name: "add_battery" }]}>
           <Comment>stores energy collected by the solar panels.</Comment>
-          <Readout rows={[["cells", SOLAR_WINGS.length], ["charge", "—"], ["capacity", "—"]]} />
+          <Readout rows={[["banks", count("batteries")], ["charge", "—"], ["capacity", "—"]]} />
         </TerminalDialog>
       );
 
@@ -72,7 +83,7 @@ export function StructureDialog({ id, fleet, onClose, onBattle, onFleet }: Props
       return (
         <TerminalDialog title={title} onClose={onClose} actions={[{ name: "view_inventory" }]}>
           <Comment>holds the materials used for construction.</Comment>
-          <Readout rows={[["depots", STORAGE_ANGLES.length], ["materials", "—"], ["capacity", "—"]]} />
+          <Readout rows={[["depots", count("storage")], ["materials", "—"], ["capacity", "—"]]} />
         </TerminalDialog>
       );
 

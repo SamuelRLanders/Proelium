@@ -1,5 +1,5 @@
 import { randomDeployment, randomFleet } from "./ai";
-import { MAX_MISSILES, MAX_SHIPS, TICK_RATE } from "./constants";
+import { MAX_DEBRIS, MAX_MISSILES, MAX_SHIPS, TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
 import { Rng } from "./rng";
@@ -11,7 +11,13 @@ import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
  * floats; all randomness comes from the seeded Rng.
  *
  * Ships are stored struct-of-arrays. Slots are appended and never reused, so a ship's index
- * is a stable id for the renderer.
+ * is a stable id for the renderer. Debris works the same way.
+ *
+ * Debris: a destroyed ship breaks into a few static pieces, more for bigger hulls. Ships steer
+ * around debris ahead of them and away from debris beside them; one that hits a piece anyway
+ * destroys it and takes DEBRIS_DAMAGE, which kills small ships (drones, interceptors) but not the
+ * rest. Fresh debris is harmless for DEBRIS_ARM_TICKS, so a ship dying inside a tight formation
+ * doesn't instantly take its neighbours with it.
  */
 
 export const PLAYER = 0;
@@ -100,6 +106,23 @@ const DRONE_OFFSETS = [0, -4.5, -4, 2.5, 4, 2.5];
 /** Ticks between nearest-enemy searches (staggered per ship). */
 const RETARGET_TICKS = 10;
 const SEPARATION_GAP = 6;
+
+/** Damage a ship takes when it hits a piece of debris. */
+export const DEBRIS_DAMAGE = 16;
+/** Ticks before new debris can damage ships: time for nearby ships to move clear. */
+export const DEBRIS_ARM_TICKS = TICK_RATE;
+/** Debris pieces a ship leaves: 1 + floor(radius / DEBRIS_PER_RADIUS). */
+const DEBRIS_PER_RADIUS = 4;
+/** Ships look this many ticks of travel ahead for debris to steer around. */
+const AVOID_LOOKAHEAD_TICKS = 45;
+/** Extra clearance ships try to keep from debris, world units. */
+const AVOID_MARGIN = 8;
+/** How hard ships swerve around debris ahead, and brake for it, relative to their top speed. */
+const AVOID_SWERVE = 2.5;
+const AVOID_BRAKE = 0.8;
+const AVOID_AGILITY = 3;
+/** Largest debris radius, so collision queries know how far to look. */
+const MAX_DEBRIS_RADIUS = Math.max(...SHIP_CLASS_IDS.map((id) => SHIP_CLASSES[id].radius)) * 0.75;
 const GRID_CELL = 48;
 /** Grid rings searched for a nearby enemy before falling back to scanning every ship. */
 const NEAR_RINGS = 4;
@@ -166,11 +189,26 @@ export class Battle {
   readonly deaths: number[] = [];
   readonly blasts: number[] = [];
 
+  /** Debris pieces: position, collision radius, and whether it's still there. */
+  debrisCount = 0;
+  readonly dx = new Float64Array(MAX_DEBRIS);
+  readonly dy = new Float64Array(MAX_DEBRIS);
+  readonly dr = new Float64Array(MAX_DEBRIS);
+  readonly dalive = new Uint8Array(MAX_DEBRIS);
+  /** Tick from which each piece can damage ships. */
+  readonly darmed = new Int32Array(MAX_DEBRIS);
+  /** Debris events from the last step: indices of pieces created, and of pieces destroyed. */
+  readonly debrisAdded: number[] = [];
+  readonly debrisRemoved: number[] = [];
+
   /** Every input applied so far, in order. Setup + this list is a full replay. */
   readonly inputLog: Input[] = [];
 
   private readonly rng: Rng;
   private readonly grid: SpatialGrid;
+  private readonly debrisGrid: SpatialGrid;
+  /** Debris was added since the debris grid was last built. (Removals just clear dalive.) */
+  private debrisDirty = false;
   private pending: Input[] = [];
 
   constructor(setup: BattleSetup) {
@@ -181,6 +219,7 @@ export class Battle {
     this.rng = new Rng(setup.seed);
     this.stock = [parseFleet(setup.playerFleet) ?? emptyFleet(), emptyFleet()];
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
+    this.debrisGrid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_DEBRIS);
     this.target.fill(-1);
   }
 
@@ -196,6 +235,8 @@ export class Battle {
     this.shots.length = 0;
     this.deaths.length = 0;
     this.blasts.length = 0;
+    this.debrisAdded.length = 0;
+    this.debrisRemoved.length = 0;
     if (this.phase === "over") return;
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
@@ -218,6 +259,10 @@ export class Battle {
 
     if (this.phase === "battle") {
       this.grid.build(this.x, this.y, this.alive, this.count);
+      if (this.debrisDirty) {
+        this.debrisGrid.build(this.dx, this.dy, this.dalive, this.debrisCount);
+        this.debrisDirty = false;
+      }
       for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
       this.updateMissiles();
       this.checkEnd();
@@ -328,6 +373,11 @@ export class Battle {
       }
     }
 
+    // Steer around debris ahead.
+    // (Applied after steering, with extra agility: see below.)
+    const avoid = this.avoidDebris(i, s, dvx, dvy);
+    const avoidX = avoid[0]!, avoidY = avoid[1]!;
+
     // Separation from nearby friendly ships so groups don't collapse into a point.
     const g = this.grid;
     const cx = g.cellX(x[i]!), cy = g.cellY(y[i]!);
@@ -356,8 +406,11 @@ export class Battle {
     }
 
     // Steer velocity toward desired velocity, cap speed, move, stay on the map.
-    let vx = this.vx[i]! + (dvx - this.vx[i]!) * s.steer;
-    let vy = this.vy[i]! + (dvy - this.vy[i]!) * s.steer;
+    // Debris avoidance acts AVOID_AGILITY times faster than normal turning (dodging thrusters):
+    // at normal agility, slow hulls react too late to miss debris in a busy fight.
+    const dodge = Math.min(1, s.steer * AVOID_AGILITY);
+    let vx = this.vx[i]! + (dvx - this.vx[i]!) * s.steer + avoidX * dodge;
+    let vy = this.vy[i]! + (dvy - this.vy[i]!) * s.steer + avoidY * dodge;
     const sp2 = vx * vx + vy * vy;
     if (sp2 > s.speed * s.speed) {
       const k = s.speed / Math.sqrt(sp2);
@@ -382,6 +435,130 @@ export class Battle {
     if (sp > 0.05) {
       this.hx[i] = vx / sp;
       this.hy[i] = vy / sp;
+    }
+
+    this.collideDebris(i, s);
+  }
+
+  private readonly avoidOut = new Float64Array(2);
+
+  /**
+   * Velocity nudge that steers ship i around debris along its desired path (dvx, dvy): every
+   * piece within the lookahead that the ship would pass too close to pushes it sideways, harder
+   * the nearer and more head-on it is.
+   */
+  private avoidDebris(i: number, s: ClassStats, dvx: number, dvy: number): Float64Array {
+    const out = this.avoidOut;
+    out[0] = 0;
+    out[1] = 0;
+    if (this.debrisCount === 0) return out;
+    const want = Math.sqrt(dvx * dvx + dvy * dvy);
+    // With nowhere to go, look along the heading (only nearby debris will matter).
+    const fx = want > 1e-9 ? dvx / want : this.hx[i]!, fy = want > 1e-9 ? dvy / want : this.hy[i]!;
+    const px = this.x[i]!, py = this.y[i]!;
+    const look = s.radius + s.speed * AVOID_LOOKAHEAD_TICKS;
+    const reach = s.radius + MAX_DEBRIS_RADIUS + AVOID_MARGIN;
+    const ex = px + fx * look, ey = py + fy * look;
+    const g = this.debrisGrid;
+    const gx0 = g.cellX(Math.min(px, ex) - reach), gx1 = g.cellX(Math.max(px, ex) + reach);
+    const gy0 = g.cellY(Math.min(py, ey) - reach), gy1 = g.cellY(Math.max(py, ey) + reach);
+
+    let push = 0;
+    let threat = 0;
+    let awayX = 0, awayY = 0;
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = gy * g.cols + gx;
+        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
+          const d = g.items[k]!;
+          if (!this.dalive[d]) continue;
+          const rx = this.dx[d]! - px, ry = this.dy[d]! - py;
+          const clear = s.radius + this.dr[d]! + AVOID_MARGIN;
+          // Too close in any direction: back away from it.
+          const d2 = rx * rx + ry * ry;
+          if (d2 < clear * clear && d2 > 1e-12) {
+            const dist = Math.sqrt(d2);
+            const k = (1 - dist / clear) * 2;
+            awayX -= (rx / dist) * k;
+            awayY -= (ry / dist) * k;
+          }
+          const along = rx * fx + ry * fy;
+          if (along <= 0 || along > look) continue;
+          const lateral = ry * fx - rx * fy; // signed distance to the right of the path
+          const off = lateral < 0 ? -lateral : lateral;
+          if (off >= clear) continue;
+          const side = lateral > 0 ? -1 : lateral < 0 ? 1 : i & 1 ? 1 : -1; // turn away from it
+          const w = (1 - along / look) * (1 - off / clear);
+          push += side * w;
+          if (w > threat) threat = w;
+        }
+      }
+    }
+    // Swerve sideways (to the right of the path is (-fy, fx)) and brake in proportion to how
+    // close and head-on the worst piece is, so sluggish ships get time to turn.
+    const k = (push > 1 ? 1 : push < -1 ? -1 : push) * s.speed * AVOID_SWERVE;
+    const brake = threat * want * AVOID_BRAKE;
+    out[0] = -fy * k - fx * brake + awayX * s.speed;
+    out[1] = fx * k - fy * brake + awayY * s.speed;
+    return out;
+  }
+
+  /** Ship i hits any debris it overlaps: the piece is destroyed and the ship damaged. */
+  private collideDebris(i: number, s: ClassStats): void {
+    if (this.debrisCount === 0) return;
+    const g = this.debrisGrid;
+    const px = this.x[i]!, py = this.y[i]!;
+    const reach = s.radius + MAX_DEBRIS_RADIUS;
+    for (let gy = g.cellY(py - reach); gy <= g.cellY(py + reach); gy++) {
+      for (let gx = g.cellX(px - reach); gx <= g.cellX(px + reach); gx++) {
+        const cell = gy * g.cols + gx;
+        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
+          const d = g.items[k]!;
+          if (!this.dalive[d] || this.tick < this.darmed[d]!) continue;
+          const rx = this.dx[d]! - px, ry = this.dy[d]! - py;
+          const hit = s.radius + this.dr[d]!;
+          if (rx * rx + ry * ry >= hit * hit) continue;
+          this.dalive[d] = 0;
+          this.debrisRemoved.push(d);
+          this.damage(i, DEBRIS_DAMAGE);
+          if (!this.alive[i]) return;
+        }
+      }
+    }
+  }
+
+  /** Adds one piece of debris. Public for tests; normally only destroyed ships create it. */
+  addDebris(px: number, py: number, r: number): void {
+    if (this.debrisCount >= MAX_DEBRIS) return;
+    const d = this.debrisCount++;
+    this.dx[d] = clamp(px, 0, this.width);
+    this.dy[d] = clamp(py, 0, this.height);
+    this.dr[d] = r;
+    this.dalive[d] = 1;
+    this.darmed[d] = this.tick + DEBRIS_ARM_TICKS;
+    this.debrisAdded.push(d);
+    this.debrisDirty = true;
+  }
+
+  /** Breaks a destroyed ship into debris scattered around where it was. */
+  private shatter(i: number): void {
+    const radius = CLASS_STATS[this.cls[i]!]!.radius;
+    const pieces = 1 + Math.floor(radius / DEBRIS_PER_RADIUS);
+    // Together the pieces cover about half the hull's area.
+    const size = radius * Math.sqrt(0.5 / pieces);
+    for (let k = 0; k < pieces; k++) {
+      // Uniform point in the unit disk by rejection (no trig, so it's deterministic everywhere).
+      let ox = 0, oy = 0;
+      for (let tries = 0; tries < 8; tries++) {
+        const ax = this.rng.range(-1, 1), ay = this.rng.range(-1, 1);
+        if (ax * ax + ay * ay <= 1) {
+          ox = ax;
+          oy = ay;
+          break;
+        }
+      }
+      const spread = radius * 1.2;
+      this.addDebris(this.x[i]! + ox * spread, this.y[i]! + oy * spread, size * this.rng.range(0.75, 1.25));
     }
   }
 
@@ -545,6 +722,7 @@ export class Battle {
     this.alive[i] = 0;
     this.aliveCount[this.team[i] as 0 | 1]--;
     this.deaths.push(i);
+    this.shatter(i);
   }
 
   private checkEnd(): void {
@@ -575,5 +753,12 @@ export function stateHash(b: Battle): number {
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
   }
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
+  h = Math.imul(h ^ b.debrisCount, 0x01000193);
+  for (let d = 0; d < b.debrisCount; d++) {
+    const w = new Uint32Array(new Float64Array([b.dx[d]!, b.dy[d]!, b.dr[d]!]).buffer);
+    for (const v of w) h = Math.imul(h ^ v, 0x01000193);
+    h = Math.imul(h ^ b.dalive[d]!, 0x01000193);
+    h = Math.imul(h ^ b.darmed[d]!, 0x01000193);
+  }
   return h >>> 0;
 }
