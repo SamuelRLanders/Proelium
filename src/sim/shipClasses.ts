@@ -4,13 +4,18 @@
  * damage in hit points. Visual shapes live in src/render/shipModels.ts, not here.
  */
 
-export type ShipClassId = "drone" | "fighter" | "heavyFighter";
+export type ShipClassId = "drone" | "interceptor" | "fighter" | "heavyFighter" | "missileBoat" | "frigate";
 
 export type Attack =
   /** Flies into the target and deals damage on contact, destroying itself. */
   | { kind: "ram"; damage: number }
   /** Fires an instant-hit laser at targets within range. */
-  | { kind: "laser"; damage: number; range: number; cooldown: number };
+  | { kind: "laser"; damage: number; range: number; cooldown: number }
+  /**
+   * Launches a homing missile at the target. It flies at `speed` toward the target (or where
+   * the target died) and explodes there, damaging every enemy within `splash`.
+   */
+  | { kind: "missile"; damage: number; range: number; cooldown: number; speed: number; splash: number };
 
 export interface ShipClass {
   id: ShipClassId;
@@ -47,6 +52,19 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     radius: 2,
     attack: { kind: "ram", damage: 12 },
   },
+  interceptor: {
+    id: "interceptor",
+    name: "Interceptor",
+    role: "Screen",
+    description: "Very fast and fragile, with a short-range rapid-fire laser. Shreds drone swarms.",
+    cost: 2,
+    groupSize: 1,
+    health: 10,
+    speed: 170,
+    agility: 5,
+    radius: 5,
+    attack: { kind: "laser", damage: 3, range: 90, cooldown: 0.3 },
+  },
   fighter: {
     id: "fighter",
     name: "Fighter",
@@ -73,7 +91,33 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     radius: 10,
     attack: { kind: "laser", damage: 7, range: 220, cooldown: 0.6 },
   },
+  missileBoat: {
+    id: "missileBoat",
+    name: "Missile Boat",
+    role: "Artillery",
+    description: "Fires homing missiles that explode on impact, hurting everything nearby. Punishes tight clusters.",
+    cost: 6,
+    groupSize: 1,
+    health: 30,
+    speed: 70,
+    agility: 1.6,
+    radius: 8,
+    attack: { kind: "missile", damage: 10, range: 260, cooldown: 2, speed: 220, splash: 22 },
+  },
+  frigate: {
+    id: "frigate",
+    name: "Frigate",
+    role: "Capital",
+    description: "Slow and heavily armored. Its long-range heavy laser outranges every other ship.",
+    cost: 8,
+    groupSize: 1,
+    health: 110,
+    speed: 45,
+    agility: 1,
+    radius: 12,
+    attack: { kind: "laser", damage: 15, range: 300, cooldown: 1.5 },
+  },
 };
 
-/** Display and iteration order. */
-export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["drone", "fighter", "heavyFighter"];
+/** Display and iteration order (also the battle hotkeys 1-6). */
+export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["drone", "interceptor", "fighter", "heavyFighter", "missileBoat", "frigate"];

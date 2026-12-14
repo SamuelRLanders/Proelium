@@ -6,3 +6,6 @@ export const DEPLOY_SECONDS = 30;
 
 /** Hard cap on ships in one battle (both sides, including destroyed ones: slots are never reused). */
 export const MAX_SHIPS = 2048;
+
+/** Hard cap on missiles in flight at once. */
+export const MAX_MISSILES = 2048;

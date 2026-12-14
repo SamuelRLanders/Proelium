@@ -16,6 +16,8 @@ interface Beam {
   from: number;
   to: number;
   born: number;
+  /** Line width in screen pixels (heavier weapons draw thicker beams). */
+  width: number;
 }
 
 interface Blip {
@@ -24,6 +26,8 @@ interface Blip {
   r: number;
   color: number;
   born: number;
+  /** Missile blasts: a wide, thin ring with no white flash. */
+  blast?: boolean;
 }
 
 /**
@@ -107,7 +111,9 @@ export class BattleRenderer {
     this.currAt = now;
 
     for (let k = 0; k < frame.shots.length; k += 2) {
-      this.beams.push({ from: frame.shots[k]!, to: frame.shots[k + 1]!, born: now });
+      const from = frame.shots[k]!;
+      const attack = SHIP_CLASSES[SHIP_CLASS_IDS[frame.cls[from]!]!].attack;
+      this.beams.push({ from, to: frame.shots[k + 1]!, born: now, width: 0.7 + attack.damage * 0.1 });
     }
     for (const i of frame.deaths) {
       const id = SHIP_CLASS_IDS[frame.cls[i]!]!;
@@ -117,6 +123,21 @@ export class BattleRenderer {
         r: Math.max(3, SHIP_CLASSES[id].radius),
         color: TEAM_COLORS[frame.team[i] as 0 | 1],
         born: now,
+      });
+    }
+    this.addBlasts(frame, now);
+  }
+
+  /** Missile detonation rings. */
+  private addBlasts(frame: Frame, now: number): void {
+    for (let k = 0; k < frame.blasts.length; k += 4) {
+      this.blips.push({
+        x: frame.blasts[k]!,
+        y: frame.blasts[k + 1]!,
+        r: frame.blasts[k + 2]!,
+        color: TEAM_COLORS[frame.blasts[k + 3] as 0 | 1],
+        born: now,
+        blast: true,
       });
     }
   }
@@ -185,12 +206,26 @@ export class BattleRenderer {
       const a = 1 - (now - b.born) / BEAM_LIFE_MS;
       g.moveTo(this.interp[b.from * 2]!, this.interp[b.from * 2 + 1]!)
         .lineTo(this.interp[b.to * 2]!, this.interp[b.to * 2 + 1]!)
-        .stroke({ width: lw * 1.2, color: TEAM_COLORS[f.team[b.from] as 0 | 1], alpha: 0.85 * a });
+        .stroke({ width: lw * b.width, color: TEAM_COLORS[f.team[b.from] as 0 | 1], alpha: 0.85 * a });
     }
+    // Missiles: a dot with a short tail, extrapolated along their velocity between frames.
+    const ahead = Math.min(1, (now - this.currAt) / TICK_MS);
+    for (let m = 0; m < f.missiles.length; m += 5) {
+      const vx = f.missiles[m + 2]!, vy = f.missiles[m + 3]!;
+      const x = f.missiles[m]! + vx * ahead, y = f.missiles[m + 1]! + vy * ahead;
+      const color = TEAM_COLORS[f.missiles[m + 4] as 0 | 1];
+      g.moveTo(x - vx * 2.2, y - vy * 2.2).lineTo(x, y).stroke({ width: lw * 1.2, color, alpha: 0.55 });
+      g.circle(x, y, 1.6).fill({ color });
+    }
+
     this.blips = this.blips.filter((b) => now - b.born < BLIP_LIFE_MS);
     for (const b of this.blips) {
       const k = (now - b.born) / BLIP_LIFE_MS;
       const fade = 1 - k;
+      if (b.blast) {
+        g.circle(b.x, b.y, b.r * (0.4 + k * 0.6)).fill({ color: b.color, alpha: fade * 0.18 }).stroke({ width: lw, color: b.color, alpha: fade * 0.8 });
+        continue;
+      }
       g.circle(b.x, b.y, b.r * (1 + k * 2.5)).stroke({ width: lw * 1.5, color: b.color, alpha: fade });
       g.circle(b.x, b.y, b.r * 1.3 * fade).fill({ color: 0xffffff, alpha: fade * 0.9 });
     }

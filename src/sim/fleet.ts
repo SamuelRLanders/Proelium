@@ -7,12 +7,12 @@ export const POINT_CAP = 400;
 export type Fleet = Record<ShipClassId, number>;
 
 export function emptyFleet(): Fleet {
-  return { drone: 0, fighter: 0, heavyFighter: 0 };
+  return Object.fromEntries(SHIP_CLASS_IDS.map((id) => [id, 0])) as Fleet;
 }
 
 /** Starting fleet for new players: 130 points. */
 export function defaultFleet(): Fleet {
-  return { drone: 10, fighter: 20, heavyFighter: 10 };
+  return { ...emptyFleet(), drone: 10, fighter: 20, heavyFighter: 10 };
 }
 
 export function fleetCost(fleet: Fleet): number {

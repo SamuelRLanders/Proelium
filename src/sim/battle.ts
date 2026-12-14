@@ -1,5 +1,5 @@
 import { randomDeployment, randomFleet } from "./ai";
-import { MAX_SHIPS, TICK_RATE } from "./constants";
+import { MAX_MISSILES, MAX_SHIPS, TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
 import { Rng } from "./rng";
@@ -39,14 +39,18 @@ export interface SpawnInput {
   y: number;
 }
 
+const RAM = 0, LASER = 1, MISSILE = 2;
+
 /** Per-class constants converted to per-tick units. */
 interface ClassStats {
   radius: number;
   health: number;
   speed: number;
   steer: number;
-  ram: boolean;
+  attack: typeof RAM | typeof LASER | typeof MISSILE;
   damage: number;
+  missileSpeed: number;
+  splash: number;
   range: number;
   rangeSq: number;
   cooldown: number;
@@ -56,17 +60,19 @@ interface ClassStats {
 const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
   const c = SHIP_CLASSES[id];
   const a = c.attack;
-  const range = a.kind === "laser" ? a.range : 0;
+  const range = a.kind === "ram" ? 0 : a.range;
   return {
     radius: c.radius,
     health: c.health,
     speed: c.speed / TICK_RATE,
     steer: Math.min(1, c.agility / TICK_RATE),
-    ram: a.kind === "ram",
+    attack: a.kind === "ram" ? RAM : a.kind === "laser" ? LASER : MISSILE,
     damage: a.damage,
+    missileSpeed: a.kind === "missile" ? a.speed / TICK_RATE : 0,
+    splash: a.kind === "missile" ? a.splash : 0,
     range,
     rangeSq: range * range,
-    cooldown: a.kind === "laser" ? Math.max(1, Math.round(a.cooldown * TICK_RATE)) : 0,
+    cooldown: a.kind === "ram" ? 0 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
     groupSize: c.groupSize,
   };
 });
@@ -115,9 +121,31 @@ export class Battle {
   readonly cls = new Uint8Array(MAX_SHIPS);
   readonly alive = new Uint8Array(MAX_SHIPS);
 
-  /** Events from the last step: [shooter, target] pairs, and destroyed ship indices. */
+  /**
+   * Missiles in flight, stored compactly (a detonated missile is replaced by the last one).
+   * Position, velocity, aim point, target ship (or -1), owner team, damage, splash radius, ticks left.
+   */
+  missileCount = 0;
+  readonly mx = new Float64Array(MAX_MISSILES);
+  readonly my = new Float64Array(MAX_MISSILES);
+  readonly mvx = new Float64Array(MAX_MISSILES);
+  readonly mvy = new Float64Array(MAX_MISSILES);
+  readonly maimX = new Float64Array(MAX_MISSILES);
+  readonly maimY = new Float64Array(MAX_MISSILES);
+  readonly mtarget = new Int32Array(MAX_MISSILES);
+  readonly mteam = new Uint8Array(MAX_MISSILES);
+  readonly mdamage = new Float64Array(MAX_MISSILES);
+  readonly msplash = new Float64Array(MAX_MISSILES);
+  readonly mspeed = new Float64Array(MAX_MISSILES);
+  readonly mlife = new Int32Array(MAX_MISSILES);
+
+  /**
+   * Events from the last step: laser [shooter, target] pairs, destroyed ship indices, and
+   * missile detonations as [x, y, radius, team] quads.
+   */
   readonly shots: number[] = [];
   readonly deaths: number[] = [];
+  readonly blasts: number[] = [];
 
   /** Every input applied so far, in order. Setup + this list is a full replay. */
   readonly inputLog: SpawnInput[] = [];
@@ -147,6 +175,7 @@ export class Battle {
   step(): void {
     this.shots.length = 0;
     this.deaths.length = 0;
+    this.blasts.length = 0;
     if (this.phase === "over") return;
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
@@ -162,6 +191,7 @@ export class Battle {
     if (this.phase === "battle") {
       this.grid.build(this.x, this.y, this.alive, this.count);
       for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
+      this.updateMissiles();
       this.checkEnd();
     }
 
@@ -239,7 +269,7 @@ export class Battle {
       const ux = d > 1e-9 ? dx / d : 1;
       const uy = d > 1e-9 ? dy / d : 0;
 
-      if (s.ram) {
+      if (s.attack === RAM) {
         if (d <= s.radius + CLASS_STATS[this.cls[t]!]!.radius + 1) {
           this.damage(t, s.damage);
           this.kill(i);
@@ -260,8 +290,12 @@ export class Battle {
         }
         if (this.cooldown[i] === 0 && d * d <= s.rangeSq) {
           this.cooldown[i] = s.cooldown;
-          this.shots.push(i, t);
-          this.damage(t, s.damage);
+          if (s.attack === LASER) {
+            this.shots.push(i, t);
+            this.damage(t, s.damage);
+          } else {
+            this.launchMissile(i, t, s, ux, uy);
+          }
         }
       }
     }
@@ -321,6 +355,97 @@ export class Battle {
       this.hx[i] = vx / sp;
       this.hy[i] = vy / sp;
     }
+  }
+
+  private launchMissile(i: number, t: number, s: ClassStats, ux: number, uy: number): void {
+    if (this.missileCount >= MAX_MISSILES) return;
+    const m = this.missileCount++;
+    this.mx[m] = this.x[i]!;
+    this.my[m] = this.y[i]!;
+    this.mvx[m] = ux * s.missileSpeed;
+    this.mvy[m] = uy * s.missileSpeed;
+    this.maimX[m] = this.x[t]!;
+    this.maimY[m] = this.y[t]!;
+    this.mtarget[m] = t;
+    this.mteam[m] = this.team[i]!;
+    this.mdamage[m] = s.damage;
+    this.msplash[m] = s.splash;
+    this.mspeed[m] = s.missileSpeed;
+    this.mlife[m] = Math.ceil((s.range * 2) / s.missileSpeed);
+  }
+
+  /** Homes each missile on its target (or the spot it died) and detonates on arrival. */
+  private updateMissiles(): void {
+    let m = 0;
+    while (m < this.missileCount) {
+      const t = this.mtarget[m]!;
+      if (t >= 0 && this.alive[t]) {
+        this.maimX[m] = this.x[t]!;
+        this.maimY[m] = this.y[t]!;
+      } else {
+        this.mtarget[m] = -1;
+      }
+      const dx = this.maimX[m]! - this.mx[m]!;
+      const dy = this.maimY[m]! - this.my[m]!;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      const speed = this.mspeed[m]!;
+      const hitDist = speed + (t >= 0 ? CLASS_STATS[this.cls[t]!]!.radius : 0);
+      if (d <= hitDist || --this.mlife[m]! <= 0) {
+        if (d <= hitDist) this.detonate(this.maimX[m]!, this.maimY[m]!, m);
+        this.removeMissile(m);
+        continue; // slot m now holds the former last missile
+      }
+      // Turn smoothly toward the aim point.
+      let vx = this.mvx[m]! + ((dx / d) * speed - this.mvx[m]!) * 0.35;
+      let vy = this.mvy[m]! + ((dy / d) * speed - this.mvy[m]!) * 0.35;
+      const v = Math.sqrt(vx * vx + vy * vy);
+      if (v > 1e-9) {
+        vx = (vx / v) * speed;
+        vy = (vy / v) * speed;
+      }
+      this.mvx[m] = vx;
+      this.mvy[m] = vy;
+      this.mx[m]! += vx;
+      this.my[m]! += vy;
+      m++;
+    }
+  }
+
+  private detonate(px: number, py: number, m: number): void {
+    const r = this.msplash[m]!;
+    const team = this.mteam[m]!;
+    this.blasts.push(px, py, r, team);
+    const g = this.grid;
+    const x0 = g.cellX(px - r), x1 = g.cellX(px + r), y0 = g.cellY(py - r), y1 = g.cellY(py + r);
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const cell = gy * g.cols + gx;
+        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
+          const j = g.items[k]!;
+          if (!this.alive[j] || this.team[j] === team) continue;
+          const dx = this.x[j]! - px, dy = this.y[j]! - py;
+          const reach = r + CLASS_STATS[this.cls[j]!]!.radius;
+          if (dx * dx + dy * dy <= reach * reach) this.damage(j, this.mdamage[m]!);
+        }
+      }
+    }
+  }
+
+  private removeMissile(m: number): void {
+    const last = --this.missileCount;
+    if (m === last) return;
+    this.mx[m] = this.mx[last]!;
+    this.my[m] = this.my[last]!;
+    this.mvx[m] = this.mvx[last]!;
+    this.mvy[m] = this.mvy[last]!;
+    this.maimX[m] = this.maimX[last]!;
+    this.maimY[m] = this.maimY[last]!;
+    this.mtarget[m] = this.mtarget[last]!;
+    this.mteam[m] = this.mteam[last]!;
+    this.mdamage[m] = this.mdamage[last]!;
+    this.msplash[m] = this.msplash[last]!;
+    this.mspeed[m] = this.mspeed[last]!;
+    this.mlife[m] = this.mlife[last]!;
   }
 
   /** Nearest living enemy of ship i, or -1. Expanding ring search over the grid. */
@@ -402,6 +527,11 @@ export function stateHash(b: Battle): number {
   mix(b.x);
   mix(b.y);
   mix(b.hp);
+  h = Math.imul(h ^ b.missileCount, 0x01000193);
+  for (let m = 0; m < b.missileCount; m++) {
+    const w = new Uint32Array(new Float64Array([b.mx[m]!, b.my[m]!]).buffer);
+    for (const v of w) h = Math.imul(h ^ v, 0x01000193);
+  }
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
   return h >>> 0;
 }

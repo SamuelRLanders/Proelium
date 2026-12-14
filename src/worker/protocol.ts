@@ -28,6 +28,10 @@ export interface Frame {
   shots: Int32Array;
   /** Ships destroyed since the previous frame. */
   deaths: Int32Array;
+  /** Missiles in flight: x, y, velocity x, velocity y (world units per tick), team. */
+  missiles: Float32Array;
+  /** Missile detonations since the previous frame: x, y, radius, team. */
+  blasts: Float32Array;
   /** The human player's unplaced groups. */
   stock: Fleet;
   aliveCount: [number, number];

@@ -57,6 +57,12 @@ function toHud(frame: Frame, pending: readonly { classId: ShipClassId }[]): Hud 
   };
 }
 
+/** Distance between ships laid down by dragging, in world units: about one ship width plus a gap. */
+function dragSpacing(id: ShipClassId): number {
+  const c = SHIP_CLASSES[id];
+  return c.groupSize > 1 ? 16 : c.radius * 2 + 8;
+}
+
 function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
   return (
     a.phase === b.phase &&
@@ -77,6 +83,8 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
   const hudAtRef = useRef(0);
   const [hud, setHudState] = useState<Hud | null>(null);
   const [selected, setSelected] = useState<ShipClassId | null>(null);
+  /** Active drag placement: the class being placed and where the last ship went (world units). */
+  const dragRef = useRef<{ classId: ShipClassId; x: number; y: number } | null>(null);
 
   const setHud = useCallback((next: Hud) => {
     hudRef.current = next;
@@ -131,25 +139,61 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
     [],
   );
 
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    const r = rendererRef.current, client = clientRef.current, frame = frameRef.current;
-    if (!selected || !r || !client || !frame || !canPlace(selected)) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const p = r.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-    if (!p) return;
-    pendingRef.current.push({ seq: client.place(selected, p.x, p.y), classId: selected });
+  /** Places one group. Returns false when that class is used up (or the battle is over). */
+  const placeAt = (classId: ShipClassId, x: number, y: number): boolean => {
+    const client = clientRef.current, frame = frameRef.current;
+    if (!client || !frame || frame.phase === "over") return false;
+    if (toHud(frame, pendingRef.current).available[classId] <= 0) return false;
+    pendingRef.current.push({ seq: client.place(classId, x, y), classId });
     const next = toHud(frame, pendingRef.current);
     setHud(next);
-    if (next.available[selected] === 0) select(null); // used up: pick another type
+    if (next.available[classId] > 0) return true;
+    select(null); // used up: pick another type
+    return false;
+  };
+
+  const toWorld = (e: PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return rendererRef.current?.screenToWorld(e.clientX - rect.left, e.clientY - rect.top) ?? null;
+  };
+
+  // Click places one group; holding and dragging keeps placing along the path.
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!selected || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const p = toWorld(e);
+    if (!p || !placeAt(selected, p.x, p.y)) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { classId: selected, x: p.x, y: p.y };
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== "mouse") return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    rendererRef.current?.setGhost(selected, e.clientX - rect.left, e.clientY - rect.top);
+    if (e.pointerType === "mouse") {
+      const rect = e.currentTarget.getBoundingClientRect();
+      rendererRef.current?.setGhost(selected, e.clientX - rect.left, e.clientY - rect.top);
+    }
+    const drag = dragRef.current;
+    const p = drag && toWorld(e);
+    if (!drag || !p) return;
+    // Fill the path from the last ship to the pointer at even spacing, so fast drags leave no gaps.
+    const step = dragSpacing(drag.classId);
+    for (;;) {
+      const dx = p.x - drag.x, dy = p.y - drag.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < step) return;
+      drag.x += (dx / d) * step;
+      drag.y += (dy / d) * step;
+      if (!placeAt(drag.classId, drag.x, drag.y)) {
+        dragRef.current = null;
+        return;
+      }
+    }
   };
 
-  // Keyboard: 1-3 pick a ship type, Escape clears the selection.
+  const endDrag = () => {
+    dragRef.current = null;
+  };
+
+  // Keyboard: 1-6 pick a ship type, Escape clears the selection.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") return select(null);
@@ -175,6 +219,8 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
         className={`battle-canvas${selected ? " is-placing" : ""}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
         onPointerLeave={() => rendererRef.current?.setGhost(null)}
       />
 
@@ -217,7 +263,7 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
 
       {deploying && hud.alive[PLAYER] === 0 && (
         <p className="battle-hint">
-          {fleetEmpty ? "Your fleet is empty. Add ships in My Fleet." : "Select a ship, then click to place it"}
+          {fleetEmpty ? "Your fleet is empty. Add ships in My Fleet." : "Select a ship, then click or drag to place"}
         </p>
       )}
 

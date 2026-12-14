@@ -19,8 +19,14 @@ export const SHIP_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
       { x: 4, y: 2.5, r: 2 },
     ],
   },
+  // Slim notched dart.
+  interceptor: { kind: "polygon", points: [0, -7, 3.5, 5, 0, 2.5, -3.5, 5] },
   fighter: { kind: "polygon", points: [0, -7, 5, 6, -5, 6] },
   heavyFighter: { kind: "polygon", points: [0, -10, 7.5, 9, -7.5, 9] },
+  // Pointed pentagon.
+  missileBoat: { kind: "polygon", points: [0, -9, 6.5, -2, 6.5, 8, -6.5, 8, -6.5, -2] },
+  // Long diamond.
+  frigate: { kind: "polygon", points: [0, -16, 7, 0, 0, 13, -7, 0] },
 };
 
 /**

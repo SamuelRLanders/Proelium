@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
 import { Battle, ENEMY, PLAYER, stateHash, type BattleSetup, type SpawnInput } from "./battle";
-import { defaultFleet, fleetCost, POINT_CAP } from "./fleet";
+import { defaultFleet, emptyFleet, fleetCost, POINT_CAP } from "./fleet";
 import { Rng } from "./rng";
 
 const setup = (over: Partial<BattleSetup> = {}): BattleSetup => ({
@@ -71,7 +71,7 @@ describe("Battle", () => {
   });
 
   it("rejects placements beyond the player's stock", () => {
-    const b = new Battle(setup({ playerFleet: { drone: 0, fighter: 1, heavyFighter: 0 } }));
+    const b = new Battle(setup({ playerFleet: { ...emptyFleet(), drone: 0, fighter: 1, heavyFighter: 0 } }));
     b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 100, y: 100 });
     b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 120, y: 100 });
     b.queue({ tick: 0, player: PLAYER, classId: "heavyFighter", x: 140, y: 100 });
@@ -124,6 +124,41 @@ describe("Battle", () => {
       if (best < 0) expect(got).toBe(-1);
       else expect((b.x[got]! - b.x[i]!) ** 2 + (b.y[got]! - b.y[i]!) ** 2).toBe(bestD2);
     }
+  });
+
+  it("missiles fly, then splash-damage every enemy near the impact", () => {
+    // One missile boat vs a tight clump of enemy drones placed by hand (enemy stock is empty until deploy).
+    const b = new Battle(setup({ deployTicks: 0, playerFleet: { ...emptyFleet(), missileBoat: 1 } }));
+    b.stock[ENEMY].drone = 3;
+    b.queue({ tick: 0, player: PLAYER, classId: "missileBoat", x: 100, y: 400 });
+    b.queue({ tick: 0, player: ENEMY, classId: "drone", x: 300, y: 400 });
+    b.queue({ tick: 0, player: ENEMY, classId: "drone", x: 300, y: 420 });
+    b.queue({ tick: 0, player: ENEMY, classId: "drone", x: 1150, y: 50 });
+    let launched = false, blasted = false;
+    let maxHit = 0;
+    for (let t = 0; t < 300 && b.phase !== "over"; t++) {
+      const before = b.aliveCount[ENEMY];
+      b.step();
+      if (b.missileCount > 0) launched = true;
+      if (b.blasts.length > 0) {
+        blasted = true;
+        maxHit = Math.max(maxHit, before - b.aliveCount[ENEMY]);
+      }
+    }
+    expect(launched).toBe(true);
+    expect(blasted).toBe(true);
+    expect(maxHit).toBeGreaterThan(1); // one missile destroyed several drones
+  });
+
+  it("runs every ship class without errors and stays deterministic", () => {
+    const fleet = { ...emptyFleet(), drone: 5, interceptor: 5, fighter: 5, heavyFighter: 5, missileBoat: 5, frigate: 5 };
+    const inputs: SpawnInput[] = Object.entries(fleet).flatMap(([classId, n], c) =>
+      Array.from({ length: n }, (_, k) => ({ tick: 0, player: PLAYER, classId: classId as SpawnInput["classId"], x: 80 + c * 40, y: 100 + k * 60 })),
+    );
+    const a = run(setup({ playerFleet: fleet }), inputs, 3000);
+    const b = run(setup({ playerFleet: fleet }), inputs, 3000);
+    expect(a.phase).toBe("over");
+    expect(stateHash(a)).toBe(stateHash(b));
   });
 
   it("generates valid random enemy fleets", () => {

@@ -17,6 +17,7 @@ let acc = 0;
 let lastSeq = 0;
 const shots: number[] = [];
 const deaths: number[] = [];
+const blasts: number[] = [];
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
@@ -53,6 +54,7 @@ function loop(): void {
     battle.step();
     shots.push(...battle.shots);
     deaths.push(...battle.deaths);
+    blasts.push(...battle.blasts);
     acc -= TICK_MS;
     steps++;
   }
@@ -71,6 +73,14 @@ function post(): void {
     pos[i * 4 + 2] = b.hx[i]!;
     pos[i * 4 + 3] = b.hy[i]!;
   }
+  const missiles = new Float32Array(b.missileCount * 5);
+  for (let m = 0; m < b.missileCount; m++) {
+    missiles[m * 5] = b.mx[m]!;
+    missiles[m * 5 + 1] = b.my[m]!;
+    missiles[m * 5 + 2] = b.mvx[m]!;
+    missiles[m * 5 + 3] = b.mvy[m]!;
+    missiles[m * 5 + 4] = b.mteam[m]!;
+  }
   const frame: Frame = {
     type: "frame",
     tick: b.tick,
@@ -86,11 +96,14 @@ function post(): void {
     alive: b.alive.slice(0, n),
     shots: Int32Array.from(shots),
     deaths: Int32Array.from(deaths),
+    missiles,
+    blasts: Float32Array.from(blasts),
     stock: { ...b.stock[PLAYER] },
     aliveCount: [b.aliveCount[0], b.aliveCount[1]],
     lastSeq,
   };
   shots.length = 0;
   deaths.length = 0;
-  self.postMessage(frame, [frame.pos.buffer, frame.team.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer, frame.deaths.buffer]);
+  blasts.length = 0;
+  self.postMessage(frame, [frame.pos.buffer, frame.team.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer, frame.deaths.buffer, frame.missiles.buffer, frame.blasts.buffer]);
 }

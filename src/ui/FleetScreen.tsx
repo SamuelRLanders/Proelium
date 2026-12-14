@@ -72,7 +72,7 @@ function PointsMeter({ used, cap, ships }: { used: number; cap: number; ships: n
 
 /** Every ship in the fleet at true relative size, biggest first. */
 function FleetPreview({ fleet }: { fleet: Fleet }) {
-  const order: ShipClassId[] = ["heavyFighter", "fighter", "drone"];
+  const order = [...SHIP_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
   const glyphs = order.flatMap((id) =>
     Array.from({ length: fleet[id] }, (_, i) => <ShipGlyph key={`${id}-${i}`} classId={id} scale={1.4} className="preview-ship" />),
   );
@@ -113,10 +113,11 @@ function ShipRow({ ship, count, max, onSetCount, onAdjust }: RowProps) {
         <dl className="ship-stats">
           <Stat label="Health" value={ship.groupSize > 1 ? `${ship.health} ×${ship.groupSize}` : ship.health} />
           <Stat label="Speed" value={ship.speed} />
-          <Stat label="Attack" value={a.kind === "ram" ? "Ram" : "Laser"} />
+          <Stat label="Attack" value={a.kind === "ram" ? "Ram" : a.kind === "laser" ? "Laser" : "Missile"} />
           <Stat label="Damage" value={a.damage} />
           <Stat label="Range" value={a.kind === "ram" ? "Contact" : a.range} />
-          {a.kind === "laser" && <Stat label="Fire rate" value={`${+(1 / a.cooldown).toFixed(1)}/s`} />}
+          {a.kind !== "ram" && <Stat label="Fire rate" value={`${+(1 / a.cooldown).toFixed(1)}/s`} />}
+          {a.kind === "missile" && <Stat label="Splash" value={a.splash} />}
         </dl>
       </div>
 
