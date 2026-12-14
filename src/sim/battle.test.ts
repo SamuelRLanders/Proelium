@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import { randomFleet } from "./ai";
+import { Battle, ENEMY, PLAYER, stateHash, type BattleSetup, type SpawnInput } from "./battle";
+import { defaultFleet, fleetCost, POINT_CAP } from "./fleet";
+import { Rng } from "./rng";
+
+const setup = (over: Partial<BattleSetup> = {}): BattleSetup => ({
+  seed: 42,
+  width: 1200,
+  height: 800,
+  deployTicks: 30,
+  playerFleet: defaultFleet(),
+  ...over,
+});
+
+/** Places the whole default fleet in a column on the left during deployment. */
+function deployInputs(): SpawnInput[] {
+  const f = defaultFleet();
+  const inputs: SpawnInput[] = [];
+  let n = 0;
+  for (const classId of ["heavyFighter", "fighter", "drone"] as const) {
+    for (let k = 0; k < f[classId]; k++, n++) {
+      inputs.push({ tick: n % 25, player: PLAYER, classId, x: 100 + (n % 4) * 30, y: 40 + Math.floor(n / 4) * 45 });
+    }
+  }
+  return inputs;
+}
+
+function run(s: BattleSetup, inputs: SpawnInput[], maxTicks: number): Battle {
+  const b = new Battle(s);
+  for (const input of inputs) b.queue(input);
+  while (b.tick < maxTicks && b.phase !== "over") b.step();
+  return b;
+}
+
+describe("Battle", () => {
+  it("is deterministic: same setup and inputs give identical state", () => {
+    const a = run(setup(), deployInputs(), 2500);
+    const b = run(setup(), deployInputs(), 2500);
+    expect(stateHash(a)).toBe(stateHash(b));
+    expect(a.tick).toBe(b.tick);
+    expect(a.winner).toBe(b.winner);
+  });
+
+  it("produces a different battle from a different seed", () => {
+    const a = run(setup({ seed: 1 }), deployInputs(), 200);
+    const b = run(setup({ seed: 2 }), deployInputs(), 200);
+    expect(stateHash(a)).not.toBe(stateHash(b));
+  });
+
+  it("finishes with a winner", () => {
+    const b = run(setup(), deployInputs(), 30 * 180);
+    expect(b.phase).toBe("over");
+    expect([PLAYER, ENEMY, -1]).toContain(b.winner);
+  });
+
+  it("keeps ships stationary during deployment", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 300, y: 300 });
+    for (let t = 0; t < 20; t++) b.step();
+    expect([b.x[0], b.y[0]]).toEqual([300, 300]);
+  });
+
+  it("places three independent drones per drone group", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "drone", x: 300, y: 300 });
+    b.step();
+    expect(b.count).toBe(3);
+    expect(b.aliveCount[PLAYER]).toBe(3);
+    expect(b.stock[PLAYER].drone).toBe(defaultFleet().drone - 1);
+  });
+
+  it("rejects placements beyond the player's stock", () => {
+    const b = new Battle(setup({ playerFleet: { drone: 0, fighter: 1, heavyFighter: 0 } }));
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 100, y: 100 });
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 120, y: 100 });
+    b.queue({ tick: 0, player: PLAYER, classId: "heavyFighter", x: 140, y: 100 });
+    b.step();
+    expect(b.count).toBe(1);
+    expect(b.inputLog).toHaveLength(1);
+  });
+
+  it("spawns the hidden enemy fleet only when deployment ends", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 100, y: 100 });
+    while (b.tick < 30) b.step();
+    expect(b.aliveCount[ENEMY]).toBe(0);
+    b.step();
+    expect(b.phase === "battle" || b.phase === "over").toBe(true);
+    expect(b.aliveCount[ENEMY]).toBeGreaterThan(0);
+  });
+
+  it("loses if no ships are on the board, even with unplaced stock", () => {
+    const b = run(setup(), [], 100);
+    expect(b.phase).toBe("over");
+    expect(b.winner).toBe(ENEMY);
+    expect(fleetCost(b.stock[PLAYER])).toBeGreaterThan(0);
+  });
+
+  it("lets ships be placed after the battle has started", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "heavyFighter", x: 10, y: 10 });
+    while (b.tick < 31) b.step(); // deployment ended at tick 30
+    expect(b.phase).toBe("battle");
+    const before = b.count;
+    b.queue({ tick: b.tick, player: PLAYER, classId: "fighter", x: 20, y: 20 });
+    b.step();
+    expect(b.count).toBe(before + 1);
+  });
+
+  it("finds the same nearest enemy as a brute-force search", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "heavyFighter", x: 600, y: 400 });
+    while (b.tick < 31) b.step(); // enemy deployed, grid built
+    for (let i = 0; i < b.count; i++) {
+      if (!b.alive[i]) continue;
+      let best = -1, bestD2 = Infinity;
+      for (let j = 0; j < b.count; j++) {
+        if (!b.alive[j] || b.team[j] === b.team[i]) continue;
+        const d2 = (b.x[j]! - b.x[i]!) ** 2 + (b.y[j]! - b.y[i]!) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; best = j; }
+      }
+      const got = b.nearestEnemy(i);
+      if (best < 0) expect(got).toBe(-1);
+      else expect((b.x[got]! - b.x[i]!) ** 2 + (b.y[got]! - b.y[i]!) ** 2).toBe(bestD2);
+    }
+  });
+
+  it("generates valid random enemy fleets", () => {
+    const rng = new Rng(9);
+    for (let k = 0; k < 50; k++) {
+      const cost = fleetCost(randomFleet(rng));
+      expect(cost).toBeLessThanOrEqual(POINT_CAP);
+      expect(cost).toBeGreaterThan(POINT_CAP - 2);
+    }
+  });
+});

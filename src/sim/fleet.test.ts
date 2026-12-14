@@ -15,9 +15,10 @@ describe("fleet", () => {
   });
 
   it("clamps counts to what the remaining points allow", () => {
-    const f = setShipCount({ ...emptyFleet(), fighter: 30 }, "heavyFighter", 999); // 90 used, 110 left
-    expect(f.heavyFighter).toBe(22);
-    expect(fleetCost(f)).toBe(200);
+    const f = setShipCount({ ...emptyFleet(), fighter: 30 }, "heavyFighter", 9999); // 90 used
+    expect(f.heavyFighter).toBe(Math.floor((POINT_CAP - 90) / 5));
+    expect(fleetCost(f)).toBeLessThanOrEqual(POINT_CAP);
+    expect(fleetCost(f)).toBeGreaterThan(POINT_CAP - 5);
   });
 
   it("clamps negative and fractional counts", () => {
@@ -31,15 +32,16 @@ describe("fleet", () => {
   });
 
   it("computes max count from the other classes' cost", () => {
-    expect(maxCount({ drone: 0, fighter: 0, heavyFighter: 39 }, "fighter")).toBe(1);
-    expect(maxCount(emptyFleet(), "drone")).toBe(100);
+    const heavies = Math.floor(POINT_CAP / 5) - 1; // leaves 5 points
+    expect(maxCount({ drone: 0, fighter: 0, heavyFighter: heavies }, "fighter")).toBe(1);
+    expect(maxCount(emptyFleet(), "drone")).toBe(Math.floor(POINT_CAP / 2));
   });
 
   it("rejects invalid saved fleets", () => {
     expect(parseFleet({ drone: 5 })).toEqual({ drone: 5, fighter: 0, heavyFighter: 0 });
     expect(parseFleet({ drone: "5" })).toBeNull();
     expect(parseFleet({ drone: -1 })).toBeNull();
-    expect(parseFleet({ heavyFighter: 41 })).toBeNull();
+    expect(parseFleet({ heavyFighter: Math.floor(POINT_CAP / 5) + 1 })).toBeNull();
     expect(parseFleet(null)).toBeNull();
   });
 });

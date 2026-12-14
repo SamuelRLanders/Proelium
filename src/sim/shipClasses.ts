@@ -26,6 +26,8 @@ export interface ShipClass {
   health: number;
   /** Top speed, world units per second. */
   speed: number;
+  /** How quickly the ship changes velocity toward where it wants to go, per second. Higher is nimbler. */
+  agility: number;
   /** Collision and hit radius, world units. */
   radius: number;
   attack: Attack;
@@ -39,10 +41,11 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     description: "A bundle of three mini drones that ram into enemies and destroy themselves on impact.",
     cost: 2,
     groupSize: 3,
-    health: 10,
-    speed: 140,
+    health: 5,
+    speed: 150,
+    agility: 4.5,
     radius: 2,
-    attack: { kind: "ram", damage: 25 },
+    attack: { kind: "ram", damage: 12 },
   },
   fighter: {
     id: "fighter",
@@ -51,10 +54,11 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     description: "The standard ship. Fast and cheap, firing short laser bursts.",
     cost: 3,
     groupSize: 1,
-    health: 60,
-    speed: 100,
+    health: 20,
+    speed: 110,
+    agility: 2.4,
     radius: 7,
-    attack: { kind: "laser", damage: 6, range: 220, cooldown: 0.5 },
+    attack: { kind: "laser", damage: 4, range: 180, cooldown: 0.5 },
   },
   heavyFighter: {
     id: "heavyFighter",
@@ -63,10 +67,11 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     description: "A beefier fighter. Slower, tougher, with a stronger laser and longer reach.",
     cost: 5,
     groupSize: 1,
-    health: 140,
-    speed: 75,
+    health: 45,
+    speed: 85,
+    agility: 1.8,
     radius: 10,
-    attack: { kind: "laser", damage: 10, range: 260, cooldown: 0.6 },
+    attack: { kind: "laser", damage: 7, range: 220, cooldown: 0.6 },
   },
 };
 

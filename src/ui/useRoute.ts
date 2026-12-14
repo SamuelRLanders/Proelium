@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-export type Route = "home" | "fleet";
+export type Route = "home" | "fleet" | "battle";
+
+const ROUTES: readonly Route[] = ["fleet", "battle"];
 
 function readRoute(): Route {
-  return window.location.hash === "#/fleet" ? "fleet" : "home";
+  return ROUTES.find((r) => window.location.hash === `#/${r}`) ?? "home";
 }
 
 /** Tiny hash router, so the browser back button and reloads keep the current screen. */

@@ -10,17 +10,26 @@ export type ShipModel =
   | { kind: "polygon"; points: readonly number[] };
 
 export const SHIP_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
-  // Three small circles: one drone bundle.
+  // Three small circles: one drone bundle, laid out as the sim places them (DRONE_OFFSETS in battle.ts).
   drone: {
     kind: "circles",
     circles: [
-      { x: 0, y: -3.2, r: 2 },
-      { x: -3, y: 2, r: 2 },
-      { x: 3, y: 2, r: 2 },
+      { x: 0, y: -4.5, r: 2 },
+      { x: -4, y: 2.5, r: 2 },
+      { x: 4, y: 2.5, r: 2 },
     ],
   },
   fighter: { kind: "polygon", points: [0, -7, 5, 6, -5, 6] },
   heavyFighter: { kind: "polygon", points: [0, -10, 7.5, 9, -7.5, 9] },
+};
+
+/**
+ * Shape of a single ship on the battlefield. Same as the icon, except drones: they are bought
+ * and placed as a bundle of three, but each one flies on its own as a single circle.
+ */
+export const UNIT_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
+  ...SHIP_MODELS,
+  drone: { kind: "circles", circles: [{ x: 0, y: 0, r: 2 }] },
 };
 
 /** Axis-aligned bounds [minX, minY, maxX, maxY] of a model. */

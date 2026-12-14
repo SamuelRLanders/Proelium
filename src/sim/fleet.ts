@@ -1,7 +1,7 @@
 import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
 
 /** Maximum points a fleet may spend. */
-export const POINT_CAP = 200;
+export const POINT_CAP = 400;
 
 /** How many groups of each ship class a fleet contains. */
 export type Fleet = Record<ShipClassId, number>;
@@ -10,7 +10,7 @@ export function emptyFleet(): Fleet {
   return { drone: 0, fighter: 0, heavyFighter: 0 };
 }
 
-/** Starting fleet for new players: 130 of 200 points. */
+/** Starting fleet for new players: 130 points. */
 export function defaultFleet(): Fleet {
   return { drone: 10, fighter: 20, heavyFighter: 10 };
 }
