@@ -4,9 +4,9 @@ import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClass
 import type { Frame } from "../worker/protocol";
 import { modelBounds, SHIP_MODELS, UNIT_MODELS, type ShipModel } from "./shipModels";
 
-/** Team colors: the player is white, the enemy red. */
-export const TEAM_COLORS = [0xffffff, 0xe5484d] as const;
-const TEAM_CSS = ["#ffffff", "#e5484d"] as const;
+/** Team colors: the player is white, the enemy grey (both read well on the red background). */
+export const TEAM_COLORS = [0xffffff, 0x9a9aa6] as const;
+const TEAM_CSS = ["#ffffff", "#9a9aa6"] as const;
 
 const TICK_MS = 1000 / TICK_RATE;
 const BEAM_LIFE_MS = 110;

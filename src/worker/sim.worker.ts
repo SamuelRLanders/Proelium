@@ -37,6 +37,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
         battle.queue({ tick: battle.tick, player: PLAYER, classId: msg.classId, x: msg.x, y: msg.y });
       }
       break;
+    case "ready":
+      if (battle && battle.phase === "deploy") battle.queue({ kind: "ready", tick: battle.tick, player: PLAYER });
+      break;
     case "stop":
       clearInterval(timer);
       battle = null;
@@ -87,6 +90,7 @@ function post(): void {
     phase: b.phase,
     winner: b.winner,
     deployTicks: b.deployTicks,
+    battleStartTick: b.battleStartTick,
     width: b.width,
     height: b.height,
     count: n,

@@ -32,12 +32,25 @@ export interface BattleSetup {
 
 /** A player places one group of a ship class at a point. Applied at the start of `tick`. */
 export interface SpawnInput {
+  kind?: "spawn";
   tick: number;
   player: number;
   classId: ShipClassId;
   x: number;
   y: number;
 }
+
+/**
+ * A player is done deploying. Once the human player is ready, the battle starts at that tick
+ * instead of waiting out the deployment clock. (The enemy AI is always ready.)
+ */
+export interface ReadyInput {
+  kind: "ready";
+  tick: number;
+  player: number;
+}
+
+export type Input = SpawnInput | ReadyInput;
 
 const RAM = 0, LASER = 1, MISSILE = 2;
 
@@ -100,6 +113,10 @@ export class Battle {
   phase: Phase = "deploy";
   /** Set when phase is "over": the winning player, or -1 for a draw. */
   winner = -1;
+  /** Tick the battle phase began: deployTicks, or earlier if the player readied up. */
+  battleStartTick: number;
+  /** Players who have said they are done deploying. */
+  readonly ready: [boolean, boolean] = [false, true];
 
   /** Groups each player still has available to place. */
   readonly stock: [Fleet, Fleet];
@@ -150,16 +167,17 @@ export class Battle {
   readonly blasts: number[] = [];
 
   /** Every input applied so far, in order. Setup + this list is a full replay. */
-  readonly inputLog: SpawnInput[] = [];
+  readonly inputLog: Input[] = [];
 
   private readonly rng: Rng;
   private readonly grid: SpatialGrid;
-  private pending: SpawnInput[] = [];
+  private pending: Input[] = [];
 
   constructor(setup: BattleSetup) {
     this.width = setup.width;
     this.height = setup.height;
     this.deployTicks = setup.deployTicks;
+    this.battleStartTick = setup.deployTicks;
     this.rng = new Rng(setup.seed);
     this.stock = [parseFleet(setup.playerFleet) ?? emptyFleet(), emptyFleet()];
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
@@ -167,7 +185,7 @@ export class Battle {
   }
 
   /** Schedules an input. Inputs for the same tick apply in the order they were queued. */
-  queue(input: SpawnInput): void {
+  queue(input: Input): void {
     if (input.tick < this.tick) throw new Error(`input for past tick ${input.tick} (now ${this.tick})`);
     let i = this.pending.length;
     while (i > 0 && this.pending[i - 1]!.tick > input.tick) i--;
@@ -182,12 +200,20 @@ export class Battle {
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
       const input = this.pending.shift()!;
-      if (this.spawn(input.player, input.classId, input.x, input.y)) this.inputLog.push(input);
+      if (input.kind === "ready") {
+        if (this.phase === "deploy" && !this.ready[input.player as 0 | 1]) {
+          this.ready[input.player as 0 | 1] = true;
+          this.inputLog.push(input);
+        }
+      } else if (this.spawn(input.player, input.classId, input.x, input.y)) {
+        this.inputLog.push(input);
+      }
     }
 
-    if (this.phase === "deploy" && this.tick >= this.deployTicks) {
+    if (this.phase === "deploy" && (this.tick >= this.deployTicks || this.ready[PLAYER])) {
       this.deployEnemy();
       this.phase = "battle";
+      this.battleStartTick = this.tick;
     }
 
     if (this.phase === "battle") {

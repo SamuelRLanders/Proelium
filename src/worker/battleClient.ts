@@ -20,6 +20,11 @@ export class BattleClient {
     return seq;
   }
 
+  /** Ends deployment early. */
+  ready(): void {
+    this.send({ type: "ready" });
+  }
+
   dispose(): void {
     this.send({ type: "stop" });
     this.worker.terminate();

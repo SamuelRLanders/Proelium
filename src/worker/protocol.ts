@@ -7,6 +7,8 @@ export type ToWorker =
   | { type: "start"; setup: BattleSetup }
   /** Place a group for the human player. `seq` increases with each request. */
   | { type: "place"; seq: number; classId: ShipClassId; x: number; y: number }
+  /** The human player is done deploying: start the battle now. */
+  | { type: "ready" }
   | { type: "stop" };
 
 /** Sim worker -> main thread: the state after one or more sim steps. */
@@ -16,6 +18,8 @@ export interface Frame {
   phase: Phase;
   winner: number;
   deployTicks: number;
+  /** Tick the battle phase began (deployTicks until then, earlier if the player readied up). */
+  battleStartTick: number;
   width: number;
   height: number;
   count: number;

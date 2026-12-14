@@ -56,7 +56,7 @@ function toHud(frame: Frame, pending: readonly { classId: ShipClassId }[]): Hud 
   const available = { ...frame.stock };
   for (const p of pending) available[p.classId] = Math.max(0, available[p.classId] - 1);
   const deploying = frame.phase === "deploy";
-  const ticks = deploying ? frame.deployTicks - frame.tick : frame.tick - frame.deployTicks;
+  const ticks = deploying ? frame.deployTicks - frame.tick : frame.tick - frame.battleStartTick;
   return {
     phase: frame.phase,
     winner: frame.winner,
@@ -100,6 +100,8 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
   const hudAtRef = useRef(0);
   const [hud, setHudState] = useState<Hud | null>(null);
   const [selected, setSelected] = useState<ShipClassId | null>(null);
+  /** Ready was pressed: hide the button until the sim starts the battle. */
+  const [readySent, setReadySent] = useState(false);
 
   /** Pointers currently down on the battlefield, in host pixels (two of them = pinch). */
   const pointersRef = useRef(new Map<number, Point>());
@@ -318,6 +320,12 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
   }, [over, select]);
 
   const deploying = hud?.phase === "deploy";
+  const canReady = deploying && !readySent && hud.alive[PLAYER] > 0;
+  const ready = () => {
+    clientRef.current?.ready();
+    setReadySent(true);
+    select(null);
+  };
   const clock = hud ? `${Math.floor(hud.clock / 60)}:${String(hud.clock % 60).padStart(2, "0")}` : "";
   const fleetEmpty = fleetCost(fleet) === 0;
 
@@ -340,8 +348,15 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
 
       {hud && (
         <div className="battle-clock" aria-live="off">
-          <span className="battle-phase">{deploying ? "Deploy" : over ? "Ended" : "Battle"}</span>
-          <span className="battle-time">{clock}</span>
+          <span className="battle-phase"># {deploying ? "deploy" : over ? "ended" : "battle"}</span>
+          <div className="battle-time-row">
+            {canReady && (
+              <button type="button" className="code-btn" onClick={ready} title="Start the battle now">
+                ready()
+              </button>
+            )}
+            <span className="battle-time">{clock}</span>
+          </div>
           <span className="battle-counts">
             <span className="count-you">{hud.alive[PLAYER]}</span>
             <span className="count-sep">vs</span>
@@ -385,21 +400,27 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
       {deploying && hud.alive[PLAYER] === 0 && (
         <p className="battle-hint">
           {fleetEmpty
-            ? "Your fleet is empty. Add ships in My Fleet."
-            : "Select a ship, then click or drag to place · Drag the map to move · Scroll or pinch to zoom"}
+            ? "// your fleet is empty. add ships at the construction facility."
+            : "// select a ship, then click or drag to place · drag the map to move · scroll or pinch to zoom"}
         </p>
       )}
 
       {over && (
         <div className="battle-result">
-          <h2 className="result-title">{hud.winner === PLAYER ? "Victory" : hud.winner === ENEMY ? "Defeat" : "Draw"}</h2>
-          <div className="result-actions">
-            <button type="button" className="pill" onClick={onRestart}>
-              Play again
-            </button>
-            <button type="button" className="pill" onClick={onHome}>
-              Home
-            </button>
+          <div className="result-card">
+            <p className="term-comment"># battle over · {clock}</p>
+            <h2 className="result-title">{hud.winner === PLAYER ? "Victory" : hud.winner === ENEMY ? "Defeat" : "Draw"}</h2>
+            <p className="term-comment">
+              // {hud.alive[PLAYER]} of your ships survived · {hud.alive[ENEMY]} enemy ships left
+            </p>
+            <div className="term-actions">
+              <button type="button" className="code-btn" onClick={onRestart}>
+                play_again()
+              </button>
+              <button type="button" className="code-btn" onClick={onHome}>
+                return_home()
+              </button>
+            </div>
           </div>
         </div>
       )}

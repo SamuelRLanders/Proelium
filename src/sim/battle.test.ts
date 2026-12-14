@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
-import { Battle, ENEMY, PLAYER, stateHash, type BattleSetup, type SpawnInput } from "./battle";
+import { Battle, ENEMY, PLAYER, stateHash, type BattleSetup, type Input, type SpawnInput } from "./battle";
 import { defaultFleet, emptyFleet, fleetCost, POINT_CAP } from "./fleet";
 import { Rng } from "./rng";
 
@@ -26,7 +26,7 @@ function deployInputs(): SpawnInput[] {
   return inputs;
 }
 
-function run(s: BattleSetup, inputs: SpawnInput[], maxTicks: number): Battle {
+function run(s: BattleSetup, inputs: Input[], maxTicks: number): Battle {
   const b = new Battle(s);
   for (const input of inputs) b.queue(input);
   while (b.tick < maxTicks && b.phase !== "over") b.step();
@@ -52,6 +52,37 @@ describe("Battle", () => {
     const b = run(setup(), deployInputs(), 30 * 180);
     expect(b.phase).toBe("over");
     expect([PLAYER, ENEMY, -1]).toContain(b.winner);
+  });
+
+  it("starts the battle early once the player is ready", () => {
+    const b = new Battle(setup({ deployTicks: 300 }));
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 300, y: 300 });
+    b.queue({ kind: "ready", tick: 5, player: PLAYER });
+    for (let t = 0; t < 5; t++) b.step();
+    expect(b.phase).toBe("deploy");
+    b.step();
+    expect(b.phase).toBe("battle");
+    expect(b.battleStartTick).toBe(5);
+    expect(b.aliveCount[ENEMY]).toBeGreaterThan(0);
+    expect(b.inputLog.map((i) => i.kind ?? "spawn")).toEqual(["spawn", "ready"]);
+  });
+
+  it("replays an early start exactly from the input log", () => {
+    const inputs: Input[] = [...deployInputs(), { kind: "ready", tick: 26, player: PLAYER }];
+    const a = run(setup({ deployTicks: 600 }), inputs, 1500);
+    const b = run(setup({ deployTicks: 600 }), a.inputLog, 1500);
+    expect(a.battleStartTick).toBe(26);
+    expect(stateHash(b)).toBe(stateHash(a));
+  });
+
+  it("ignores ready after deployment", () => {
+    const b = new Battle(setup());
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 300, y: 300 });
+    for (let t = 0; t < 40; t++) b.step();
+    b.queue({ kind: "ready", tick: b.tick, player: PLAYER });
+    b.step();
+    expect(b.inputLog).toHaveLength(1);
+    expect(b.battleStartTick).toBe(30);
   });
 
   it("keeps ships stationary during deployment", () => {
