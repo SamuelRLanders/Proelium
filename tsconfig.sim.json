@@ -1,0 +1,10 @@
+{
+  // The sim must run headless (worker or server). No DOM types here, so any
+  // accidental use of window/document/performance in src/sim fails to compile.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "include": ["src/sim"]
+}

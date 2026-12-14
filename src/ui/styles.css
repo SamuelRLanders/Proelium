@@ -1,0 +1,160 @@
+:root {
+  --bg: #c9ccd1;
+  --panel: #e4e6e9;
+  --ink: #5b6069;
+  --white: #ffffff;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  font-family: system-ui, "Segoe UI", -apple-system, sans-serif;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root { margin: 0; height: 100%; }
+body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
+
+/* ---------- Home ---------- */
+
+.home {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(1.25rem, 3vw, 2.25rem);
+  padding: 1rem;
+}
+
+.home-title {
+  margin: 0;
+  color: var(--white);
+  font-weight: 200;
+  font-size: clamp(4rem, 20vw, 15rem);
+  line-height: 0.9;
+  letter-spacing: 0.02em;
+  text-shadow: 0 2px 40px rgba(40, 44, 52, 0.08);
+  user-select: none;
+}
+
+.home-actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+/* ---------- Pill buttons ---------- */
+
+.pill {
+  position: relative;
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  padding: 0.5rem 1.15rem;
+  background: var(--white);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(40, 44, 52, 0.06);
+  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease), background 160ms var(--ease);
+}
+
+/* Small to look at, but a comfortable touch target. */
+.pill::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+}
+
+.pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(40, 44, 52, 0.12);
+}
+
+.pill:active { transform: translateY(0); background: #f2f3f5; }
+
+.pill:focus-visible,
+.menu-button:focus-visible {
+  outline: 2px solid var(--white);
+  outline-offset: 3px;
+}
+
+/* ---------- Menu button ---------- */
+
+.menu-button {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 30;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-content: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.menu-button span {
+  display: block;
+  width: 20px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--white);
+  transition: transform 220ms var(--ease), opacity 160ms var(--ease), background 220ms var(--ease);
+}
+
+.menu-button.is-open span { background: var(--ink); }
+.menu-button.is-open span:nth-child(1) { transform: translateY(6.5px) rotate(45deg); }
+.menu-button.is-open span:nth-child(2) { opacity: 0; }
+.menu-button.is-open span:nth-child(3) { transform: translateY(-6.5px) rotate(-45deg); }
+
+/* ---------- Side menu ---------- */
+
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  background: rgba(40, 44, 52, 0.12);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms var(--ease);
+}
+
+.menu-backdrop.is-open { opacity: 1; pointer-events: auto; }
+
+.side-menu {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  width: min(260px, 80vw);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 5.5rem 1.75rem 2rem;
+  background: var(--panel);
+  box-shadow: -8px 0 40px rgba(40, 44, 52, 0.08);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 260ms var(--ease), visibility 0s linear 260ms;
+}
+
+.side-menu.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform 260ms var(--ease), visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 1ms !important; }
+}
