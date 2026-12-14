@@ -23,12 +23,12 @@ export interface Placement {
 
 /** Scatters a fleet over the map in a few random clusters. */
 export function randomDeployment(rng: Rng, fleet: Fleet, width: number, height: number): Placement[] {
-  const margin = Math.min(80, width / 4, height / 4);
+  const spread = Math.min(160, width / 8, height / 8);
+  const margin = spread * 1.5;
   const clusters = Array.from({ length: 3 + rng.int(4) }, () => ({
     x: rng.range(margin, width - margin),
     y: rng.range(margin, height - margin),
   }));
-  const spread = 70;
   const placements: Placement[] = [];
   for (const classId of SHIP_CLASS_IDS) {
     for (let n = 0; n < fleet[classId]; n++) {

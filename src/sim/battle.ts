@@ -88,6 +88,8 @@ const DRONE_OFFSETS = [0, -4.5, -4, 2.5, 4, 2.5];
 const RETARGET_TICKS = 10;
 const SEPARATION_GAP = 6;
 const GRID_CELL = 48;
+/** Grid rings searched for a nearby enemy before falling back to scanning every ship. */
+const NEAR_RINGS = 4;
 
 export class Battle {
   readonly width: number;
@@ -448,7 +450,10 @@ export class Battle {
     this.mlife[m] = this.mlife[last]!;
   }
 
-  /** Nearest living enemy of ship i, or -1. Expanding ring search over the grid. */
+  /**
+   * Nearest living enemy of ship i, or -1. Searches a few grid rings around the ship; if that
+   * can't prove the nearest, scans every ship (cheap compared to sweeping a huge empty grid).
+   */
   nearestEnemy(i: number): number {
     const g = this.grid;
     const px = this.x[i]!, py = this.y[i]!;
@@ -456,7 +461,6 @@ export class Battle {
     const cx = g.cellX(px), cy = g.cellY(py);
     let best = -1;
     let bestD2 = Infinity;
-    const maxRing = Math.max(g.cols, g.rows);
 
     const scan = (gx: number, gy: number) => {
       if (gx < 0 || gy < 0 || gx >= g.cols || gy >= g.rows) return;
@@ -473,7 +477,7 @@ export class Battle {
       }
     };
 
-    for (let r = 0; r <= maxRing; r++) {
+    for (let r = 0; r <= NEAR_RINGS; r++) {
       if (r === 0) scan(cx, cy);
       else {
         for (let gx = cx - r; gx <= cx + r; gx++) {
@@ -487,7 +491,19 @@ export class Battle {
       }
       // Every cell beyond ring r is at least r * cellSize away from the query point.
       const reach = r * g.cellSize;
-      if (best >= 0 && bestD2 <= reach * reach) break;
+      if (best >= 0 && bestD2 <= reach * reach) return best;
+    }
+
+    best = -1;
+    bestD2 = Infinity;
+    for (let j = 0; j < this.count; j++) {
+      if (!this.alive[j] || this.team[j] === team) continue;
+      const dx = this.x[j]! - px, dy = this.y[j]! - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = j;
+      }
     }
     return best;
   }

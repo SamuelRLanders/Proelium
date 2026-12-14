@@ -30,13 +30,22 @@ interface Hud {
   alive: [number, number];
 }
 
-const BATTLE_HEIGHT = 800;
+/** Battlefield size in world units (ships are ~5-30 units long). */
+const BATTLE_WIDTH = 12000;
+const BATTLE_HEIGHT = 7500;
 
-function makeSetup(fleet: Fleet, host: HTMLElement): BattleSetup {
-  const aspect = host.clientWidth / Math.max(1, host.clientHeight);
+/** Keys that pan the camera, mapped to a direction. */
+const PAN_KEYS: Record<string, string> = {
+  w: "up", arrowup: "up",
+  s: "down", arrowdown: "down",
+  a: "left", arrowleft: "left",
+  d: "right", arrowright: "right",
+};
+
+function makeSetup(fleet: Fleet): BattleSetup {
   return {
     seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
-    width: Math.round(Math.min(Math.max(BATTLE_HEIGHT * aspect, 300), 2000)),
+    width: BATTLE_WIDTH,
     height: BATTLE_HEIGHT,
     deployTicks: DEPLOY_SECONDS * TICK_RATE,
     playerFleet: fleet,
@@ -73,8 +82,16 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
   );
 }
 
+type Point = { x: number; y: number };
+
+function local(e: PointerEvent<HTMLElement> | WheelEvent, el: HTMLElement): Point {
+  const rect = el.getBoundingClientRect();
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
 function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const minimapRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<BattleRenderer | null>(null);
   const clientRef = useRef<BattleClient | null>(null);
   const frameRef = useRef<Frame | null>(null);
@@ -83,8 +100,14 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
   const hudAtRef = useRef(0);
   const [hud, setHudState] = useState<Hud | null>(null);
   const [selected, setSelected] = useState<ShipClassId | null>(null);
+
+  /** Pointers currently down on the battlefield, in host pixels (two of them = pinch). */
+  const pointersRef = useRef(new Map<number, Point>());
+  /** What the current press is doing. */
+  const gestureRef = useRef<"place" | "pan" | "pinch" | null>(null);
   /** Active drag placement: the class being placed and where the last ship went (world units). */
   const dragRef = useRef<{ classId: ShipClassId; x: number; y: number } | null>(null);
+  const pinchRef = useRef<{ dist: number; mid: Point } | null>(null);
 
   const setHud = useCallback((next: Hud) => {
     hudRef.current = next;
@@ -103,7 +126,8 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
       if (disposed) return r.destroy();
       renderer = r;
       rendererRef.current = r;
-      client = new BattleClient(makeSetup(fleet, host), (frame) => {
+      r.attachMinimap(minimapRef.current);
+      client = new BattleClient(makeSetup(fleet), (frame) => {
         frameRef.current = frame;
         r.setFrame(frame);
         pendingRef.current = pendingRef.current.filter((p) => p.seq > frame.lastSeq);
@@ -117,8 +141,18 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
       clientRef.current = client;
     });
 
+    // Wheel zoom (a native listener so we can stop the page from scrolling or zooming).
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const p = local(e, host);
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      rendererRef.current?.zoomAt(p.x, p.y, Math.exp(-dy * 0.0015));
+    };
+    host.addEventListener("wheel", onWheel, { passive: false });
+
     return () => {
       disposed = true;
+      host.removeEventListener("wheel", onWheel);
       client?.dispose();
       renderer?.destroy();
       rendererRef.current = null;
@@ -130,14 +164,12 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
 
   const over = hud?.phase === "over";
   const canPlace = (id: ShipClassId) => !!hud && !over && hud.available[id] > 0;
+  const anyLeft = !!hud && !over && SHIP_CLASS_IDS.some((id) => hud.available[id] > 0);
 
-  const select = useCallback(
-    (id: ShipClassId | null) => {
-      setSelected(id);
-      if (!id) rendererRef.current?.setGhost(null);
-    },
-    [],
-  );
+  const select = useCallback((id: ShipClassId | null) => {
+    setSelected(id);
+    if (!id) rendererRef.current?.setGhost(null);
+  }, []);
 
   /** Places one group. Returns false when that class is used up (or the battle is over). */
   const placeAt = (classId: ShipClassId, x: number, y: number): boolean => {
@@ -152,56 +184,133 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
     return false;
   };
 
-  const toWorld = (e: PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return rendererRef.current?.screenToWorld(e.clientX - rect.left, e.clientY - rect.top) ?? null;
+  const startPinch = () => {
+    const [a, b] = [...pointersRef.current.values()];
+    if (!a || !b) return;
+    gestureRef.current = "pinch";
+    dragRef.current = null;
+    pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
 
-  // Click places one group; holding and dragging keeps placing along the path.
+  // With a ship selected: click places one group, holding and dragging keeps placing along the path.
+  // With nothing selected (or with the right/middle mouse button): drag moves the map. Two fingers pinch-zoom.
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (!selected || (e.pointerType === "mouse" && e.button !== 0)) return;
-    const p = toWorld(e);
-    if (!p || !placeAt(selected, p.x, p.y)) return;
+    const r = rendererRef.current;
+    if (!r) return;
+    const s = local(e, e.currentTarget);
+    pointersRef.current.set(e.pointerId, s);
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { classId: selected, x: p.x, y: p.y };
+
+    if (pointersRef.current.size >= 2) return startPinch();
+
+    const panButton = e.pointerType === "mouse" && e.button !== 0;
+    if (selected && !panButton) {
+      const p = r.screenToWorld(s.x, s.y);
+      if (p && placeAt(selected, p.x, p.y)) {
+        gestureRef.current = "place";
+        dragRef.current = { classId: selected, x: p.x, y: p.y };
+      } else {
+        gestureRef.current = null;
+      }
+    } else {
+      gestureRef.current = "pan";
+    }
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "mouse") {
-      const rect = e.currentTarget.getBoundingClientRect();
-      rendererRef.current?.setGhost(selected, e.clientX - rect.left, e.clientY - rect.top);
-    }
-    const drag = dragRef.current;
-    const p = drag && toWorld(e);
-    if (!drag || !p) return;
-    // Fill the path from the last ship to the pointer at even spacing, so fast drags leave no gaps.
-    const step = dragSpacing(drag.classId);
-    for (;;) {
-      const dx = p.x - drag.x, dy = p.y - drag.y;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d < step) return;
-      drag.x += (dx / d) * step;
-      drag.y += (dy / d) * step;
-      if (!placeAt(drag.classId, drag.x, drag.y)) {
-        dragRef.current = null;
-        return;
+    const r = rendererRef.current;
+    if (!r) return;
+    const s = local(e, e.currentTarget);
+    if (e.pointerType === "mouse") r.setGhost(selected, s.x, s.y);
+
+    const prev = pointersRef.current.get(e.pointerId);
+    if (!prev) return;
+    pointersRef.current.set(e.pointerId, s);
+
+    switch (gestureRef.current) {
+      case "pan":
+        r.panBy(s.x - prev.x, s.y - prev.y);
+        break;
+      case "pinch": {
+        const [a, b] = [...pointersRef.current.values()];
+        const pinch = pinchRef.current;
+        if (!a || !b || !pinch) break;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        r.panBy(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
+        if (pinch.dist > 0) r.zoomAt(mid.x, mid.y, dist / pinch.dist);
+        pinchRef.current = { dist, mid };
+        break;
+      }
+      case "place": {
+        const drag = dragRef.current;
+        const p = drag && r.screenToWorld(s.x, s.y);
+        if (!drag || !p) break;
+        // Fill the path from the last ship to the pointer at even spacing, so fast drags leave no gaps.
+        const step = dragSpacing(drag.classId);
+        for (;;) {
+          const dx = p.x - drag.x, dy = p.y - drag.y;
+          const d = Math.sqrt(dx * dx + dy * dy);
+          if (d < step) break;
+          drag.x += (dx / d) * step;
+          drag.y += (dy / d) * step;
+          if (!placeAt(drag.classId, drag.x, drag.y)) {
+            dragRef.current = null;
+            gestureRef.current = null;
+            break;
+          }
+        }
+        break;
       }
     }
   };
 
-  const endDrag = () => {
-    dragRef.current = null;
+  const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 1 && gestureRef.current === "pinch") {
+      gestureRef.current = selected ? null : "pan"; // lifting one finger of a pinch keeps panning
+    } else if (pointersRef.current.size === 0) {
+      gestureRef.current = null;
+      dragRef.current = null;
+    }
   };
 
-  // Keyboard: 1-6 pick a ship type, Escape clears the selection.
+  // Minimap: press or drag to move the view there.
+  const onMinimapPointer = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (e.type === "pointerdown") e.currentTarget.setPointerCapture(e.pointerId);
+    else if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const r = rendererRef.current;
+    const p = r?.minimapToWorld(e.nativeEvent.offsetX, e.nativeEvent.offsetY);
+    if (r && p) r.centerOn(p.x, p.y);
+  };
+
+  // Keyboard: 1-6 pick a ship type, Escape clears the selection, WASD / arrows move the map.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onDown = (e: KeyboardEvent) => {
+      const dir = PAN_KEYS[e.key.toLowerCase()];
+      if (dir) {
+        e.preventDefault();
+        return rendererRef.current?.setKeyHeld(dir, true);
+      }
       if (e.key === "Escape") return select(null);
       const id = SHIP_CLASS_IDS[Number(e.key) - 1];
       if (id && hudRef.current && hudRef.current.phase !== "over" && hudRef.current.available[id] > 0) select(id);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onUp = (e: KeyboardEvent) => {
+      const dir = PAN_KEYS[e.key.toLowerCase()];
+      if (dir) rendererRef.current?.setKeyHeld(dir, false);
+    };
+    const onBlur = () => {
+      for (const dir of ["up", "down", "left", "right"]) rendererRef.current?.setKeyHeld(dir, false);
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [select]);
 
   useEffect(() => {
@@ -216,12 +325,13 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
     <div className="battle">
       <div
         ref={hostRef}
-        className={`battle-canvas${selected ? " is-placing" : ""}`}
+        className={`battle-canvas${selected ? " is-placing" : " is-panning"}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
         onPointerLeave={() => rendererRef.current?.setGhost(null)}
+        onContextMenu={(e) => e.preventDefault()}
       />
 
       <button type="button" className="battle-exit" onClick={onHome} aria-label="Leave battle">
@@ -240,30 +350,43 @@ function BattleView({ fleet, onHome, onRestart }: Props & { onRestart: () => voi
         </div>
       )}
 
-      <nav className="ship-picker" aria-label="Ships to place">
-        {SHIP_CLASS_IDS.map((id, n) => {
-          const left = hud?.available[id] ?? 0;
-          return (
-            <button
-              key={id}
-              type="button"
-              className={`picker-ship${selected === id ? " is-selected" : ""}`}
-              disabled={!canPlace(id)}
-              aria-pressed={selected === id}
-              aria-label={`${SHIP_CLASSES[id].name}: ${left} left (key ${n + 1})`}
-              title={`${SHIP_CLASSES[id].name} (${n + 1})`}
-              onClick={() => select(selected === id ? null : id)}
-            >
-              <ShipGlyph classId={id} scale={1.3} />
-              <span className="picker-count">{left}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {anyLeft && (
+        <nav className="ship-picker" aria-label="Ships to place">
+          {SHIP_CLASS_IDS.map((id, n) => {
+            const left = hud.available[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`picker-ship${selected === id ? " is-selected" : ""}`}
+                disabled={!canPlace(id)}
+                aria-pressed={selected === id}
+                aria-label={`${SHIP_CLASSES[id].name}: ${left} left (key ${n + 1})`}
+                title={`${SHIP_CLASSES[id].name} (${n + 1})`}
+                onClick={() => select(selected === id ? null : id)}
+              >
+                <ShipGlyph classId={id} scale={1.3} />
+                <span className="picker-count">{left}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      <canvas
+        ref={minimapRef}
+        className="minimap"
+        style={{ aspectRatio: `${BATTLE_WIDTH} / ${BATTLE_HEIGHT}` }}
+        aria-label="Minimap: press to move the view"
+        onPointerDown={onMinimapPointer}
+        onPointerMove={onMinimapPointer}
+      />
 
       {deploying && hud.alive[PLAYER] === 0 && (
         <p className="battle-hint">
-          {fleetEmpty ? "Your fleet is empty. Add ships in My Fleet." : "Select a ship, then click or drag to place"}
+          {fleetEmpty
+            ? "Your fleet is empty. Add ships in My Fleet."
+            : "Select a ship, then click or drag to place · Drag the map to move · Scroll or pinch to zoom"}
         </p>
       )}
 

@@ -161,6 +161,24 @@ describe("Battle", () => {
     expect(stateHash(a)).toBe(stateHash(b));
   });
 
+  it("finds the nearest enemy correctly on a huge, sparse map", () => {
+    const b = new Battle(setup({ width: 12000, height: 7500 }));
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 50, y: 50 });
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 11900, y: 7400 });
+    b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 6000, y: 3000 });
+    while (b.tick < 31) b.step();
+    for (let i = 0; i < b.count; i++) {
+      if (!b.alive[i] || b.team[i] !== PLAYER) continue;
+      let bestD2 = Infinity;
+      for (let j = 0; j < b.count; j++) {
+        if (!b.alive[j] || b.team[j] === PLAYER) continue;
+        bestD2 = Math.min(bestD2, (b.x[j]! - b.x[i]!) ** 2 + (b.y[j]! - b.y[i]!) ** 2);
+      }
+      const got = b.nearestEnemy(i);
+      expect((b.x[got]! - b.x[i]!) ** 2 + (b.y[got]! - b.y[i]!) ** 2).toBe(bestD2);
+    }
+  });
+
   it("generates valid random enemy fleets", () => {
     const rng = new Rng(9);
     for (let k = 0; k < 50; k++) {

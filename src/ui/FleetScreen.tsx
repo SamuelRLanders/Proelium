@@ -27,7 +27,9 @@ export function FleetScreen({ fleet, onSetCount, onAdjust, onClear, onBack }: Pr
       <main className="fleet">
         <PointsMeter used={used} cap={POINT_CAP} ships={fleetShipCount(fleet)} />
 
-        <FleetPreview fleet={fleet} />
+        <aside className="fleet-side">
+          <FleetPreview fleet={fleet} />
+        </aside>
 
         <ul className="ship-list">
           {SHIP_CLASS_IDS.map((id) => (
