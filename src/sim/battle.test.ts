@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
-import { Battle, DEBRIS_ARM_TICKS, DEBRIS_DAMAGE, DEBRIS_LIFE_TICKS, DETECTION_RANGE, ENEMY, PLAYER, stateHash, type BattleSetup, type Input, type SpawnInput } from "./battle";
+import { Battle, CHUNK_LIFE_TICKS, CHUNK_RADIUS_PER_POINT, DEBRIS_ARM_TICKS, DEBRIS_DAMAGE, DETECTION_RANGE, ENEMY, PLAYER, stateHash, type BattleSetup, type Input, type SpawnInput } from "./battle";
 import { defaultFleet, emptyFleet, fleetCost, POINT_CAP } from "./fleet";
 import { Rng } from "./rng";
+import { SHIP_CLASSES } from "./shipClasses";
 
 const setup = (over: Partial<BattleSetup> = {}): BattleSetup => ({
   seed: 42,
@@ -306,6 +307,78 @@ describe("Battle", () => {
     });
   });
 
+  describe("debris blocks fire", () => {
+    /** A player ship and one enemy fighter facing each other, everything else cleared. */
+    function duel(classId: SpawnInput["classId"], gap: number): Battle {
+      const b = new Battle(setup({ width: 3000, height: 3000, deployTicks: 0, playerFleet: { ...emptyFleet(), [classId]: 1 } }));
+      b.stock[ENEMY].fighter = 1;
+      b.queue({ tick: 0, player: PLAYER, classId, x: 1000, y: 1500 });
+      b.queue({ tick: 0, player: ENEMY, classId: "fighter", x: 1000 + gap, y: 1500 });
+      b.step();
+      for (let i = 2; i < b.count; i++) b.alive[i] = 0;
+      b.aliveCount[ENEMY] = 1;
+      return b;
+    }
+
+    it("finds the debris on a line of fire", () => {
+      const b = duel("heavyFighter", 150);
+      b.addDebris(1500, 1500, 10);
+      b.addDebris(1500, 1515, 10);
+      b.step(); // builds the debris grid
+      const [first, second] = [b.debrisCount - 2, b.debrisCount - 1];
+      expect(b.shotBlocker(1400, 1500, 1600, 1500)).toBe(first);
+      expect(b.shotBlocker(1400, 1508, 1600, 1508)).toBe(first); // passes through both: the lower index wins
+      expect(b.shotBlocker(1400, 1522, 1600, 1522)).toBe(second);
+      expect(b.shotBlocker(1400, 1540, 1600, 1540)).toBe(-1);
+      expect(b.shotBlocker(1400, 1500, 1480, 1500)).toBe(-1); // stops short of it
+    });
+
+    it("sidesteps a blocked line of fire until it has a clear shot", () => {
+      const b = duel("heavyFighter", 150);
+      b.addDebris(1075, 1500, 25, 1000);
+      b.darmed[b.debrisCount - 1] = 1000; // never armed: only its blocking matters here
+      let sidestepped = false, shot = false;
+      for (let t = 0; t < 30 * 10 && !shot; t++) {
+        b.step();
+        if (b.sidestep[0] !== 0) sidestepped = true;
+        if (b.shots.some((v, k) => k % 2 === 0 && v === 0)) shot = true;
+      }
+      expect(sidestepped).toBe(true);
+      expect(shot).toBe(true);
+    });
+
+    it("never fires a laser through debris", () => {
+      const b = duel("frigate", 250);
+      for (let k = 0; k < 6; k++) b.addDebris(1060 + k * 25, 1440 + k * 20, 9, 2000);
+      for (let t = 0; t < 30 * 15 && b.phase !== "over"; t++) {
+        const px = [b.x[0]!, b.y[0]!, b.x[1]!, b.y[1]!];
+        const cooldown = b.cooldown[0]!;
+        b.step();
+        if (b.shots.some((v, k) => k % 2 === 0 && v === 0)) {
+          expect(cooldown).toBeLessThanOrEqual(1);
+          expect(b.shotBlocker(px[0]!, px[1]!, px[2]!, px[3]!)).toBe(-1);
+        }
+      }
+    });
+
+    it("blows up missiles that run into debris", () => {
+      const b = duel("missileBoat", 200);
+      while (b.missileCount === 0 && b.tick < 300) b.step();
+      expect(b.missileCount).toBe(1);
+      const sp = Math.hypot(b.mvx[0]!, b.mvy[0]!);
+      b.addDebris(b.mx[0]! + (b.mvx[0]! / sp) * 30, b.my[0]! + (b.mvy[0]! / sp) * 30, 8);
+      const hp = b.hp[1]!;
+      let blasted = false;
+      for (let t = 0; t < 10 && b.missileCount > 0; t++) {
+        b.step();
+        if (b.blasts.length > 0) blasted = true;
+      }
+      expect(blasted).toBe(true);
+      expect(b.missileCount).toBe(0);
+      expect(b.hp[1]).toBe(hp); // it went off on the debris, out of reach of the target
+    });
+  });
+
   describe("yielding", () => {
     it("ends the battle at once with the other side winning, and replays", () => {
       const inputs: Input[] = [...deployInputs(), { kind: "yield", tick: 200, player: PLAYER }];
@@ -408,28 +481,34 @@ describe("Battle", () => {
       return b;
     }
 
-    it("leaves more debris from bigger ships", () => {
-      const pieces = (classId: SpawnInput["classId"]) => {
-        const b = battleWith([classId]);
-        const before = b.debrisCount;
-        b.hp[0] = 0.5;
-        // Kill it through the normal damage path.
-        (b as unknown as { damage(t: number, n: number): void }).damage(0, 1);
-        expect(b.alive[0]).toBe(0);
-        return b.debrisCount - before;
-      };
-      const drone = pieces("drone");
-      const fighter = pieces("fighter");
-      const frigate = pieces("frigate");
-      expect(drone).toBeGreaterThanOrEqual(1);
-      expect(fighter).toBeGreaterThan(drone);
-      expect(frigate).toBeGreaterThan(fighter);
+    /** Destroys ship 0 of a battleWith() battle and returns the debris it left, as [radius, life] pairs. */
+    function wreck(classId: SpawnInput["classId"]): [number, number][] {
+      const b = battleWith([classId]);
+      const before = b.debrisCount;
+      b.hp[0] = 0.5;
+      // Kill it through the normal damage path.
+      (b as unknown as { damage(t: number, n: number): void }).damage(0, 1);
+      expect(b.alive[0]).toBe(0);
+      const out: [number, number][] = [];
+      for (let d = before; d < b.debrisCount; d++) out.push([b.dr[d]!, b.dexpire[d]! - b.tick]);
+      return out;
+    }
+
+    it("leaves nothing behind small ships", () => {
+      for (const classId of ["drone", "interceptor", "fighter"] as const) expect(wreck(classId)).toEqual([]);
     });
 
-    it("damages a ship that hits it, destroying the piece", () => {
+    it("leaves one chunk, sized by cost, from ships over 4 points", () => {
+      for (const classId of ["heavyFighter", "missileBoat", "frigate"] as const) {
+        const pieces = wreck(classId);
+        expect(pieces).toEqual([[SHIP_CLASSES[classId].cost * CHUNK_RADIUS_PER_POINT, CHUNK_LIFE_TICKS]]);
+      }
+    });
+
+    it("damages a big ship that hits it, which smashes the chunk", () => {
       const b = battleWith(["heavyFighter"]);
       const hp = b.hp[0]!;
-      b.addDebris(b.x[0]!, b.y[0]!, 3);
+      b.addDebris(b.x[0]!, b.y[0]!, 12);
       const d = b.debrisCount - 1;
       b.darmed[d] = b.tick; // armed right away, so the ship can't slip clear first
       b.step();
@@ -439,18 +518,51 @@ describe("Battle", () => {
       expect(b.hp[0]).toBe(hp - DEBRIS_DAMAGE);
     });
 
-    it("destroys small ships that hit it", () => {
-      const b = battleWith(["interceptor"]);
-      b.addDebris(b.x[0]!, b.y[0]!, 2);
-      b.darmed[b.debrisCount - 1] = b.tick;
+    it("destroys drones and interceptors that hit it, and stays", () => {
+      for (const classId of ["drone", "interceptor"] as const) {
+        const b = battleWith([classId]);
+        b.addDebris(b.x[0]!, b.y[0]!, 12);
+        const d = b.debrisCount - 1;
+        b.darmed[d] = b.tick;
+        b.step();
+        b.step();
+        expect(b.alive[0]).toBe(0);
+        expect(b.dalive[d]).toBe(1);
+      }
+    });
+
+    it("can't be broken by a small ship: a fighter bounces off, hurt, and the chunk stays", () => {
+      const b = battleWith(["fighter"]);
+      const hp = b.hp[0]!;
+      b.addDebris(b.x[0]! + 3, b.y[0]!, 12);
+      const d = b.debrisCount - 1;
+      b.darmed[d] = b.tick;
       b.step();
       b.step();
-      expect(b.alive[0]).toBe(0);
+      expect(b.dalive[d]).toBe(1);
+      expect(b.alive[0]).toBe(1);
+      expect(b.hp[0]).toBe(hp - DEBRIS_DAMAGE);
+      const gap = Math.hypot(b.x[0]! - b.dx[d]!, b.y[0]! - b.dy[d]!);
+      expect(gap).toBeGreaterThanOrEqual(7 + 12 - 1e-9); // pushed out to the chunk's surface
+    });
+
+    it("lets small ships steer round it for good, never ploughing through", () => {
+      // A fighter told to fly straight through a chunk: it must still be alive and on the far side or beside it.
+      const b = battleWith(["fighter"]);
+      b.queue({ kind: "target", tick: b.tick, player: PLAYER, x: b.x[0]! + 2000, y: b.y[0]! });
+      for (let t = 0; t < 10; t++) b.step();
+      const sp = Math.hypot(b.vx[0]!, b.vy[0]!);
+      b.addDebris(b.x[0]! + (b.vx[0]! / sp) * 60, b.y[0]! + (b.vy[0]! / sp) * 60, 18);
+      const d = b.debrisCount - 1;
+      b.darmed[d] = b.tick;
+      for (let t = 0; t < 30 * 8; t++) b.step();
+      expect(b.dalive[d]).toBe(1);
+      expect(b.blocked[0]).toBe(0);
     });
 
     it("is harmless for a moment after it appears", () => {
       const b = battleWith(["interceptor"]);
-      b.addDebris(b.x[0]!, b.y[0]!, 2);
+      b.addDebris(b.x[0]!, b.y[0]!, 12);
       for (let t = 0; t < DEBRIS_ARM_TICKS - 1; t++) b.step();
       expect(b.alive[0]).toBe(1);
     });
@@ -460,7 +572,7 @@ describe("Battle", () => {
       b.addDebris(3000, 3000, 4);
       const d = b.debrisCount - 1;
       let expiredAt = -1;
-      for (let t = 0; t < DEBRIS_LIFE_TICKS + 5; t++) {
+      for (let t = 0; t < CHUNK_LIFE_TICKS + 5; t++) {
         b.step();
         if (b.debrisExpired.includes(d)) expiredAt = b.tick;
       }

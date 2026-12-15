@@ -135,6 +135,8 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   const speedRef = useRef(speed);
   const [hud, setHudState] = useState<Hud | null>(null);
   const [tool, setTool] = useState<Tool>(null);
+  /** Ship classes in the fleet this battle started with: the only ones the picker offers (keys 1..n). */
+  const [fleetClasses] = useState(() => SHIP_CLASS_IDS.filter((id) => fleet[id] > 0));
   /** The yield confirmation is open. */
   const [confirmYield, setConfirmYield] = useState(false);
   /** Seq of a ready request in flight: the button hides until the sim starts the battle (or rejects it). */
@@ -407,7 +409,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         if (h?.phase === "deploy" && h.alive[PLAYER] > 0) select("remove");
         return;
       }
-      const id = SHIP_CLASS_IDS[Number(e.key) - 1];
+      const id = fleetClasses[Number(e.key) - 1];
       if (id && h && h.phase !== "over" && h.available[id] > 0) select(id);
     };
     const onUp = (e: KeyboardEvent) => {
@@ -425,7 +427,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [select]);
+  }, [select, fleetClasses]);
 
   // The battle ended while the yield confirmation was open: nothing left to yield.
   useEffect(() => {
@@ -526,7 +528,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
 
       {showPicker && (
         <nav className="ship-picker" aria-label="Ships to place">
-          {SHIP_CLASS_IDS.map((id, n) => {
+          {fleetClasses.map((id, n) => {
             const left = hud.available[id];
             return (
               <button

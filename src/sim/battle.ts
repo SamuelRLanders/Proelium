@@ -19,11 +19,15 @@ import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
  * sees; with none in sight it flies to its side's target point, or else to the map center, and
  * circles it there.
  *
- * Debris: a destroyed ship breaks into a few static pieces, more for bigger hulls. Ships steer
- * around debris ahead of them and away from debris beside them; one that hits a piece anyway
- * destroys it and takes DEBRIS_DAMAGE, which kills small ships (drones, interceptors) but not the
- * rest. Fresh debris is harmless for DEBRIS_ARM_TICKS, so a ship dying inside a tight formation
- * doesn't instantly take its neighbours with it.
+ * Debris: a destroyed big ship (more than CHUNK_MIN_COST points) leaves a single static chunk
+ * sized by its point cost, which lasts CHUNK_LIFE_TICKS; small ships leave nothing. Ships steer
+ * around debris ahead of them and away from debris beside them. A big ship that hits a chunk
+ * anyway smashes it and takes DEBRIS_DAMAGE; a small one can't break it: it takes the damage
+ * (fatal for drones and interceptors) and is shoved back out. Fresh debris is harmless for
+ * DEBRIS_ARM_TICKS, so a ship dying inside a tight formation doesn't instantly take its
+ * neighbours with it. Debris blocks fire: a ship only shoots
+ * when the line to its target is clear, and sidesteps to find a clear line; missiles that run
+ * into debris blow up on it.
  */
 
 export const PLAYER = 0;
@@ -105,6 +109,9 @@ export type Input = SpawnInput | ReadyInput | RemoveInput | TargetInput | ClearT
 
 const RAM = 0, LASER = 1, MISSILE = 2;
 
+/** Ships costing more than this many points are "big": they leave a chunk when destroyed and can smash chunks. */
+export const CHUNK_MIN_COST = 4;
+
 /** Per-class constants converted to per-tick units. */
 interface ClassStats {
   radius: number;
@@ -119,6 +126,8 @@ interface ClassStats {
   rangeSq: number;
   cooldown: number;
   groupSize: number;
+  /** Big ships leave a chunk when destroyed and smash chunks they hit; small ones do neither. */
+  big: boolean;
 }
 
 const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
@@ -138,6 +147,7 @@ const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
     rangeSq: range * range,
     cooldown: a.kind === "ram" ? 0 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
     groupSize: c.groupSize,
+    big: c.cost > CHUNK_MIN_COST,
   };
 });
 
@@ -168,10 +178,10 @@ const SEPARATION_GAP = 6;
 export const DEBRIS_DAMAGE = 16;
 /** Ticks before new debris can damage ships: time for nearby ships to move clear. */
 export const DEBRIS_ARM_TICKS = TICK_RATE;
-/** Ticks debris lasts before it drifts apart and disappears. */
-export const DEBRIS_LIFE_TICKS = 7 * TICK_RATE;
-/** Debris pieces a ship leaves: 1 + floor(radius / DEBRIS_PER_RADIUS). */
-const DEBRIS_PER_RADIUS = 4;
+/** Chunk radius per point of the destroyed ship's cost, world units. */
+export const CHUNK_RADIUS_PER_POINT = 2.25;
+/** Ticks a chunk lasts before it drifts apart and disappears. */
+export const CHUNK_LIFE_TICKS = 10 * TICK_RATE;
 /** Ships look this many ticks of travel ahead for debris to steer around. */
 const AVOID_LOOKAHEAD_TICKS = 45;
 /** Extra clearance ships try to keep from debris, world units. */
@@ -185,7 +195,7 @@ const STUCK_SPEED_SQ = 0.15 * 0.15;
 /** ...and after this many ticks of that, it ignores debris entirely. */
 const STUCK_TICKS = 2 * TICK_RATE;
 /** Largest debris radius, so collision queries know how far to look. */
-const MAX_DEBRIS_RADIUS = Math.max(...SHIP_CLASS_IDS.map((id) => SHIP_CLASSES[id].radius)) * 0.75;
+const MAX_DEBRIS_RADIUS = Math.max(...SHIP_CLASS_IDS.map((id) => SHIP_CLASSES[id].cost * CHUNK_RADIUS_PER_POINT));
 const GRID_CELL = 48;
 
 export class Battle {
@@ -224,6 +234,11 @@ export class Battle {
   readonly retarget = new Int32Array(MAX_SHIPS);
   /** Ticks a ship has been held nearly still by debris while trying to move (see STUCK_TICKS). */
   readonly blocked = new Int32Array(MAX_SHIPS);
+  /**
+   * Debris was in the way of the last shot a ship tried: which way to sidestep to get a clear
+   * line (+1 or -1, relative to the line to the target), or 0 when the line was clear.
+   */
+  readonly sidestep = new Int8Array(MAX_SHIPS);
   readonly team = new Uint8Array(MAX_SHIPS);
   /** Index into SHIP_CLASS_IDS. */
   readonly cls = new Uint8Array(MAX_SHIPS);
@@ -273,10 +288,10 @@ export class Battle {
   readonly dalive = new Uint8Array(MAX_DEBRIS);
   /** Tick from which each piece can damage ships. */
   readonly darmed = new Int32Array(MAX_DEBRIS);
-  /** Tick at which each piece disappears. Pieces are created in order, so this only increases. */
+  /** Tick at which each piece disappears. */
   readonly dexpire = new Int32Array(MAX_DEBRIS);
-  /** First piece that hasn't reached its expiry tick yet. */
-  private debrisExpireCursor = 0;
+  /** Every piece before this one is gone. */
+  private debrisLiveFrom = 0;
   /** Debris events from the last step: pieces created, destroyed by a ship, and expired. */
   readonly debrisAdded: number[] = [];
   readonly debrisRemoved: number[] = [];
@@ -445,6 +460,7 @@ export class Battle {
         this.target[w] = this.target[r]!;
         this.retarget[w] = this.retarget[r]!;
         this.blocked[w] = this.blocked[r]!;
+        this.sidestep[w] = this.sidestep[r]!;
         this.team[w] = this.team[r]!;
         this.cls[w] = this.cls[r]!;
         this.alive[w] = this.alive[r]!;
@@ -478,6 +494,7 @@ export class Battle {
     this.target[i] = -1;
     this.retarget[i] = 0;
     this.blocked[i] = 0;
+    this.sidestep[i] = 0;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
@@ -508,6 +525,7 @@ export class Battle {
     }
     if (lost || --this.retarget[i]! <= 0) {
       t = this.nearestEnemy(i);
+      if (t !== this.target[i]) this.sidestep[i] = 0;
       this.target[i] = t;
       this.retarget[i] = RETARGET_TICKS + (i % RETARGET_TICKS);
     }
@@ -531,7 +549,14 @@ export class Battle {
         dvx = ux * s.speed;
         dvy = uy * s.speed;
       } else {
-        if (d > s.range * 0.85) {
+        const inRange = d * d <= s.rangeSq;
+        if (!inRange) this.sidestep[i] = 0;
+        const step = this.sidestep[i]!;
+        if (step !== 0) {
+          // Debris blocks the shot: slide sideways (and a little closer) to open a clear line.
+          dvx = (-uy * step + ux * 0.25) * s.speed;
+          dvy = (ux * step + uy * 0.25) * s.speed;
+        } else if (d > s.range * 0.85) {
           dvx = ux * s.speed;
           dvy = uy * s.speed;
         } else {
@@ -541,13 +566,22 @@ export class Battle {
           dvx = (-uy * side * 0.6 + ux * radial) * s.speed;
           dvy = (ux * side * 0.6 + uy * radial) * s.speed;
         }
-        if (this.cooldown[i] === 0 && d * d <= s.rangeSq) {
-          this.cooldown[i] = s.cooldown;
-          if (s.attack === LASER) {
-            this.shots.push(i, t);
-            this.damage(t, s.damage);
+        if (this.cooldown[i] === 0 && inRange) {
+          // Checked only when ready to fire, so the cost scales with shots, not ships.
+          const blocker = this.shotBlocker(x[i]!, y[i]!, x[t]!, y[t]!);
+          if (blocker < 0) {
+            this.sidestep[i] = 0;
+            this.cooldown[i] = s.cooldown;
+            if (s.attack === LASER) {
+              this.shots.push(i, t);
+              this.damage(t, s.damage);
+            } else {
+              this.launchMissile(i, t, s, ux, uy);
+            }
           } else {
-            this.launchMissile(i, t, s, ux, uy);
+            // Sidestep away from the side of the line the blocking piece is on.
+            const lateral = (this.dx[blocker]! - x[i]!) * -uy + (this.dy[blocker]! - y[i]!) * ux;
+            this.sidestep[i] = lateral > 0 ? -1 : lateral < 0 ? 1 : i & 1 ? 1 : -1;
           }
         }
       }
@@ -579,7 +613,8 @@ export class Battle {
     // less it cares, until it ploughs through (taking the damage).
     const want2 = dvx * dvx + dvy * dvy;
     const has2 = this.vx[i]! * this.vx[i]! + this.vy[i]! * this.vy[i]!;
-    const held = (avoid[0] !== 0 || avoid[1] !== 0) && want2 > s.speed * s.speed * 0.25 && has2 < s.speed * s.speed * STUCK_SPEED_SQ;
+    // Only big ships plough through: a small one can't break a chunk, so it keeps steering round.
+    const held = s.big && (avoid[0] !== 0 || avoid[1] !== 0) && want2 > s.speed * s.speed * 0.25 && has2 < s.speed * s.speed * STUCK_SPEED_SQ;
     const b = held ? Math.min(STUCK_TICKS, this.blocked[i]! + 1) : Math.max(0, this.blocked[i]! - 2);
     this.blocked[i] = b;
     const patience = 1 - b / STUCK_TICKS;
@@ -710,7 +745,10 @@ export class Battle {
     return out;
   }
 
-  /** Ship i hits any debris it overlaps: the piece is destroyed and the ship damaged. */
+  /**
+   * Ship i hits any armed debris it overlaps and takes damage. A big ship smashes the piece; a
+   * small one is pushed back out to its surface and loses its speed into it.
+   */
   private collideDebris(i: number, s: ClassStats): void {
     if (this.debrisCount === 0) return;
     const g = this.debrisGrid;
@@ -722,11 +760,25 @@ export class Battle {
         for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
           const d = g.items[k]!;
           if (!this.dalive[d] || this.tick < this.darmed[d]!) continue;
-          const rx = this.dx[d]! - px, ry = this.dy[d]! - py;
+          const rx = this.dx[d]! - this.x[i]!, ry = this.dy[d]! - this.y[i]!;
           const hit = s.radius + this.dr[d]!;
-          if (rx * rx + ry * ry >= hit * hit) continue;
-          this.dalive[d] = 0;
-          this.debrisRemoved.push(d);
+          const d2 = rx * rx + ry * ry;
+          if (d2 >= hit * hit) continue;
+          if (s.big) {
+            this.dalive[d] = 0;
+            this.debrisRemoved.push(d);
+          } else {
+            // Bounce off: back out along the line from the chunk's center.
+            const dist = Math.sqrt(d2);
+            const nx = dist > 1e-9 ? -rx / dist : -this.hx[i]!, ny = dist > 1e-9 ? -ry / dist : -this.hy[i]!;
+            this.x[i] = clamp(this.dx[d]! + nx * hit, 0, this.width);
+            this.y[i] = clamp(this.dy[d]! + ny * hit, 0, this.height);
+            const inward = this.vx[i]! * nx + this.vy[i]! * ny;
+            if (inward < 0) {
+              this.vx[i]! -= nx * inward;
+              this.vy[i]! -= ny * inward;
+            }
+          }
           this.damage(i, DEBRIS_DAMAGE);
           if (!this.alive[i]) return;
         }
@@ -734,18 +786,69 @@ export class Battle {
     }
   }
 
-  /** Removes debris that has reached the end of its life. */
+  /**
+   * The first live debris piece (by index) that the segment from (ax, ay) to (bx, by) passes
+   * through, or -1 if the line is clear.
+   */
+  shotBlocker(ax: number, ay: number, bx: number, by: number): number {
+    if (this.debrisCount === 0) return -1;
+    const g = this.debrisGrid;
+    const ex = bx - ax, ey = by - ay;
+    const len2 = ex * ex + ey * ey;
+    const reach = MAX_DEBRIS_RADIUS;
+    let best = -1;
+    for (let gy = g.cellY(Math.min(ay, by) - reach); gy <= g.cellY(Math.max(ay, by) + reach); gy++) {
+      for (let gx = g.cellX(Math.min(ax, bx) - reach); gx <= g.cellX(Math.max(ax, bx) + reach); gx++) {
+        const cell = gy * g.cols + gx;
+        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
+          const d = g.items[k]!;
+          if (!this.dalive[d] || (best >= 0 && d >= best)) continue;
+          // Distance from the piece's center to the nearest point of the segment.
+          const px = this.dx[d]! - ax, py = this.dy[d]! - ay;
+          let u = len2 > 1e-12 ? (px * ex + py * ey) / len2 : 0;
+          u = u < 0 ? 0 : u > 1 ? 1 : u;
+          const qx = px - ex * u, qy = py - ey * u;
+          const r = this.dr[d]!;
+          if (qx * qx + qy * qy < r * r) best = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Index of a live debris piece that point (px, py) is inside, or -1. */
+  private debrisAt(px: number, py: number): number {
+    const g = this.debrisGrid;
+    const reach = MAX_DEBRIS_RADIUS;
+    for (let gy = g.cellY(py - reach); gy <= g.cellY(py + reach); gy++) {
+      for (let gx = g.cellX(px - reach); gx <= g.cellX(px + reach); gx++) {
+        const cell = gy * g.cols + gx;
+        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
+          const d = g.items[k]!;
+          if (!this.dalive[d]) continue;
+          const rx = this.dx[d]! - px, ry = this.dy[d]! - py;
+          if (rx * rx + ry * ry < this.dr[d]! * this.dr[d]!) return d;
+        }
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Removes debris that has reached the end of its life. Pieces are created in order and live
+   * at most CHUNK_LIFE_TICKS, so only those from the first live one onward need checking.
+   */
   private expireDebris(): void {
-    while (this.debrisExpireCursor < this.debrisCount && this.dexpire[this.debrisExpireCursor]! <= this.tick) {
-      const d = this.debrisExpireCursor++;
-      if (!this.dalive[d]) continue;
+    for (let d = this.debrisLiveFrom; d < this.debrisCount; d++) {
+      if (!this.dalive[d] || this.dexpire[d]! > this.tick) continue;
       this.dalive[d] = 0;
       this.debrisExpired.push(d);
     }
+    while (this.debrisLiveFrom < this.debrisCount && !this.dalive[this.debrisLiveFrom]) this.debrisLiveFrom++;
   }
 
   /** Adds one piece of debris. Public for tests; normally only destroyed ships create it. */
-  addDebris(px: number, py: number, r: number): void {
+  addDebris(px: number, py: number, r: number, life = CHUNK_LIFE_TICKS): void {
     if (this.debrisCount >= MAX_DEBRIS) return;
     const d = this.debrisCount++;
     this.dx[d] = clamp(px, 0, this.width);
@@ -753,31 +856,17 @@ export class Battle {
     this.dr[d] = r;
     this.dalive[d] = 1;
     this.darmed[d] = this.tick + DEBRIS_ARM_TICKS;
-    this.dexpire[d] = this.tick + DEBRIS_LIFE_TICKS;
+    this.dexpire[d] = this.tick + life;
     this.debrisAdded.push(d);
     this.debrisDirty = true;
   }
 
-  /** Breaks a destroyed ship into debris scattered around where it was. */
+  /** Leaves a chunk sized by its cost where a destroyed big ship was. Small ships leave nothing. */
   private shatter(i: number): void {
-    const radius = CLASS_STATS[this.cls[i]!]!.radius;
-    const pieces = 1 + Math.floor(radius / DEBRIS_PER_RADIUS);
-    // Together the pieces cover about half the hull's area.
-    const size = radius * Math.sqrt(0.5 / pieces);
-    for (let k = 0; k < pieces; k++) {
-      // Uniform point in the unit disk by rejection (no trig, so it's deterministic everywhere).
-      let ox = 0, oy = 0;
-      for (let tries = 0; tries < 8; tries++) {
-        const ax = this.rng.range(-1, 1), ay = this.rng.range(-1, 1);
-        if (ax * ax + ay * ay <= 1) {
-          ox = ax;
-          oy = ay;
-          break;
-        }
-      }
-      const spread = radius * 1.2;
-      this.addDebris(this.x[i]! + ox * spread, this.y[i]! + oy * spread, size * this.rng.range(0.75, 1.25));
-    }
+    const s = CLASS_STATS[this.cls[i]!]!;
+    if (!s.big) return;
+    const cost = SHIP_CLASSES[SHIP_CLASS_IDS[this.cls[i]!]!].cost;
+    this.addDebris(this.x[i]!, this.y[i]!, cost * CHUNK_RADIUS_PER_POINT);
   }
 
   private launchMissile(i: number, t: number, s: ClassStats, ux: number, uy: number): void {
@@ -830,6 +919,12 @@ export class Battle {
       this.mvy[m] = vy;
       this.mx[m]! += vx;
       this.my[m]! += vy;
+      // Ran into debris: it blows up there.
+      if (this.debrisCount > 0 && this.debrisAt(this.mx[m]!, this.my[m]!) >= 0) {
+        this.detonate(this.mx[m]!, this.my[m]!, m);
+        this.removeMissile(m);
+        continue;
+      }
       m++;
     }
   }

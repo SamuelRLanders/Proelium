@@ -63,7 +63,8 @@ export class BattleRenderer {
   private readonly world = new Container();
   private readonly border = new Graphics();
   private readonly debris = new Container();
-  private debrisShapes: Texture[] = [];
+  /** Chunk shapes: many-cornered, so they read as hull wreckage. */
+  private chunkShapes: Texture[] = [];
   /** Debris sprites by sim index (sparse: removed pieces are deleted). */
   private readonly debrisSprites = new Map<number, Sprite>();
   /** World radius of each debris piece, so it can be rescaled when zooming out. */
@@ -137,7 +138,8 @@ export class BattleRenderer {
 
     this.ghost.visible = false;
     this.ghost.alpha = 0.45;
-    for (let k = 0; k < DEBRIS_SHAPES; k++) this.debrisShapes.push(this.makeShard());
+    // Chunks block shots, so keep them close to round and full-size: what you see is what blocks.
+    for (let k = 0; k < DEBRIS_SHAPES; k++) this.chunkShapes.push(this.makeShard(7, 4, 0.82));
     this.world.addChild(this.border, this.debris, this.ships, this.fx, this.ghost);
     this.app.stage.addChild(this.world);
     this.app.ticker.add((ticker) => this.render(ticker.deltaMS));
@@ -156,14 +158,17 @@ export class BattleRenderer {
     return [tex, [-frame.x / frame.width, -frame.y / frame.height]];
   }
 
-  /** A jagged shard: an irregular polygon of 4-6 points. Visual only, so unseeded randomness is fine. */
-  private makeShard(): Texture {
+  /**
+   * A jagged shard: an irregular polygon of `minPoints` + up to `extra` - 1 more points, each
+   * between `inner` and 1 of the full radius. Visual only, so unseeded randomness is fine.
+   */
+  private makeShard(minPoints: number, extra: number, inner: number): Texture {
     const g = new Graphics();
-    const n = 4 + Math.floor(Math.random() * 3);
+    const n = minPoints + Math.floor(Math.random() * extra);
     const pts: number[] = [];
     for (let k = 0; k < n; k++) {
       const a = ((k + Math.random() * 0.6) / n) * Math.PI * 2;
-      const r = DEBRIS_TEXTURE_R * (0.55 + Math.random() * 0.45);
+      const r = DEBRIS_TEXTURE_R * (inner + Math.random() * (1 - inner));
       pts.push(Math.cos(a) * r, Math.sin(a) * r);
     }
     g.poly(pts).fill(0xffffff);
@@ -212,12 +217,12 @@ export class BattleRenderer {
     }
     for (let k = 0; k < frame.debrisAdded.length; k += 4) {
       const d = frame.debrisAdded[k]!;
-      const s = new Sprite(this.debrisShapes[d % DEBRIS_SHAPES]!);
+      const r = frame.debrisAdded[k + 3]!;
+      const s = new Sprite(this.chunkShapes[d % DEBRIS_SHAPES]!);
       s.anchor.set(0.5);
       s.tint = DEBRIS_COLOR;
       s.position.set(frame.debrisAdded[k + 1]!, frame.debrisAdded[k + 2]!);
       s.rotation = Math.random() * Math.PI * 2;
-      const r = frame.debrisAdded[k + 3]!;
       s.scale.set((r / DEBRIS_TEXTURE_R) * this.debrisScale);
       this.debrisSprites.set(d, s);
       this.debrisRadius.set(d, r);
