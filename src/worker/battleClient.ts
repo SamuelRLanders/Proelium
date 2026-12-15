@@ -20,9 +20,35 @@ export class BattleClient {
     return seq;
   }
 
-  /** Ends deployment early. */
-  ready(): void {
-    this.send({ type: "ready" });
+  /** Ends deployment (the sim ignores it while ships are left to place). Returns its seq. */
+  ready(): number {
+    const seq = ++this.seq;
+    this.send({ type: "ready", seq });
+    return seq;
+  }
+
+  /** During deployment, takes back the player's group nearest (x, y), within `radius` world units. */
+  remove(x: number, y: number, radius: number): number {
+    const seq = ++this.seq;
+    this.send({ type: "remove", seq, x, y, radius });
+    return seq;
+  }
+
+  /** During battle, sets the point idle ships head for (null clears it). */
+  setTarget(point: { x: number; y: number } | null): number {
+    const seq = ++this.seq;
+    this.send({ type: "target", seq, point });
+    return seq;
+  }
+
+  /** During battle, gives up: the enemy wins. */
+  yieldBattle(): void {
+    this.send({ type: "yield", seq: ++this.seq });
+  }
+
+  /** Playback speed multiplier (1 = real time). */
+  setSpeed(value: number): void {
+    this.send({ type: "speed", value });
   }
 
   dispose(): void {

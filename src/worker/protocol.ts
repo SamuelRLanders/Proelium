@@ -7,8 +7,16 @@ export type ToWorker =
   | { type: "start"; setup: BattleSetup }
   /** Place a group for the human player. `seq` increases with each request. */
   | { type: "place"; seq: number; classId: ShipClassId; x: number; y: number }
-  /** The human player is done deploying: start the battle now. */
-  | { type: "ready" }
+  /** The human player is done deploying: start the battle now (ignored with ships left to place). */
+  | { type: "ready"; seq: number }
+  /** During deployment, take back the player's group nearest (x, y), within `radius`. */
+  | { type: "remove"; seq: number; x: number; y: number; radius: number }
+  /** During battle, set (or with null, clear) the point idle ships head for. */
+  | { type: "target"; seq: number; point: { x: number; y: number } | null }
+  /** During battle, give up: the enemy wins. */
+  | { type: "yield"; seq: number }
+  /** Playback speed: sim ticks run this many times faster than real time. Not a sim input. */
+  | { type: "speed"; value: number }
   | { type: "stop" };
 
 /** Sim worker -> main thread: the state after one or more sim steps. */
@@ -17,9 +25,16 @@ export interface Frame {
   tick: number;
   phase: Phase;
   winner: number;
-  deployTicks: number;
-  /** Tick the battle phase began (deployTicks until then, earlier if the player readied up). */
+  /** The player who yielded, or -1. */
+  yielded: number;
+  /** Tick the battle phase began (-1 until then). */
   battleStartTick: number;
+  /** Real milliseconds per sim tick at the current playback speed (for interpolation). */
+  tickMs: number;
+  /** Goes up when deployment removals shift ship indices: don't interpolate across a change. */
+  rosterVersion: number;
+  /** The human player's target point, or null. */
+  target: { x: number; y: number } | null;
   width: number;
   height: number;
   count: number;
@@ -38,11 +53,13 @@ export interface Frame {
   blasts: Float32Array;
   /** Debris created since the previous frame: index, x, y, radius. Indices count up from 0. */
   debrisAdded: Float32Array;
-  /** Debris destroyed since the previous frame (indices). */
+  /** Debris destroyed by a ship since the previous frame (indices). */
   debrisRemoved: Int32Array;
+  /** Debris that reached the end of its life since the previous frame (indices). */
+  debrisExpired: Int32Array;
   /** The human player's unplaced groups. */
   stock: Fleet;
   aliveCount: [number, number];
-  /** Highest `place` seq the sim has received; later ones are still in flight. */
+  /** Highest request seq (place, ready, remove, target) the sim has applied or rejected. */
   lastSeq: number;
 }

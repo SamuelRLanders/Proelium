@@ -12,13 +12,13 @@
   --panel: #e4e6e9;
   --ink: #5b6069;
   --white: #ffffff;
-  /* Terminal-style UI: dialogs, menu, labels. */
-  --mono: ui-monospace, "Cascadia Code", "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  /* The one game font, bundled (see main.tsx) so it looks the same on every device. */
+  --mono: "JetBrains Mono Variable", ui-monospace, Menlo, Consolas, monospace;
   --code-blue: #86a4ff;
   --code-blue-hover: #b3c5ff;
   --term-muted: rgba(255, 255, 255, 0.58);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  font-family: "Inter Variable", Inter, system-ui, "Segoe UI", -apple-system, sans-serif;
+  font-family: var(--mono);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -26,6 +26,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 html, body, #root { margin: 0; height: 100%; }
+/* Form controls don't inherit the font by default. */
+button, input, select, textarea { font-family: inherit; }
 body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 
 /* ---------- Home: star system ---------- */
@@ -264,6 +266,18 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
   color: var(--code-blue-hover);
   border-color: rgba(255, 255, 255, 0.4);
   background: rgba(255, 255, 255, 0.07);
+}
+
+/* Actions that give something up (yield). */
+.code-btn-danger { color: #ff9a8a; }
+.code-btn-danger:hover { color: #ffc2b8; }
+
+.code-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  color: var(--code-blue);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: linear-gradient(rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.12));
 }
 
 .code-btn:focus-visible {
@@ -715,11 +729,9 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
   position: absolute;
   inset: 0;
   touch-action: none;
+  cursor: crosshair;
 }
 
-.battle-canvas.is-placing { cursor: crosshair; }
-.battle-canvas.is-panning { cursor: grab; }
-.battle-canvas.is-panning:active { cursor: grabbing; }
 .battle-canvas canvas { display: block; }
 
 /* Same dark round button as the menu. */
@@ -760,9 +772,30 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 }
 
 .battle-phase { font-size: 0.78rem; color: var(--term-muted); }
-.battle-time-row { display: flex; align-items: center; gap: 0.75rem; }
-.battle-time { font: 300 1.7rem/1.15 var(--mono); }
-.battle-counts { display: flex; gap: 0.4rem; font-size: 0.8rem; }
+.battle-counts { display: flex; gap: 0.4rem; font: 300 1.35rem/1.2 var(--mono); }
+.battle-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
+  margin-top: 0.45rem;
+}
+.battle-note { font-size: 0.74rem; color: var(--term-muted); }
+
+.battle-speed {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+.battle-speed input {
+  width: 6.5rem;
+  height: 22px; /* thin track, taller hit area */
+  margin: 0;
+  accent-color: var(--white);
+  cursor: pointer;
+}
+.battle-speed-value { min-width: 2.6em; font-size: 0.8rem; text-align: right; }
 .count-sep { color: var(--term-muted); }
 .count-enemy { color: var(--enemy); }
 
@@ -798,6 +831,7 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 
 .picker-ship:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
 .picker-ship.is-selected { background: var(--white); color: #2a0a0e; }
+.picker-remove { margin-top: 0.35rem; }
 .picker-ship:disabled { opacity: 0.3; cursor: default; }
 
 .picker-ship:focus-visible,
@@ -856,9 +890,9 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 .result-title {
   margin: 0.2rem 0 0.4rem;
   color: var(--white);
-  font-family: "Inter Variable", Inter, system-ui, sans-serif;
+  font-family: var(--mono);
   font-weight: 200;
-  font-size: clamp(3rem, 10vw, 4.5rem);
+  font-size: clamp(2.6rem, 9vw, 4rem);
   line-height: 1;
 }
 

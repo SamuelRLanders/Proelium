@@ -1,5 +1,4 @@
 import { Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
-import { TICK_RATE } from "../sim/constants";
 import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClasses";
 import type { Frame } from "../worker/protocol";
 import { modelBounds, SHIP_MODELS, UNIT_MODELS, type ShipModel } from "./shipModels";
@@ -7,13 +6,14 @@ import { modelBounds, SHIP_MODELS, UNIT_MODELS, type ShipModel } from "./shipMod
 /** Team colors: the player is white, the enemy grey (both read well on the red background). */
 export const TEAM_COLORS = [0xffffff, 0x9a9aa6] as const;
 const TEAM_CSS = ["#ffffff", "#9a9aa6"] as const;
-/** Debris: a darker, cooler grey than either team, so wreckage never reads as a ship. */
-const DEBRIS_COLOR = 0x5e5e68;
+/** Debris: a darker shade of the background red, so wreckage never reads as a ship. */
+const DEBRIS_COLOR = 0x2a080c;
+/** Expired debris fades out over this long. */
+const DEBRIS_FADE_MS = 600;
 /** Number of different shard shapes, and their radius in texture units. */
 const DEBRIS_SHAPES = 8;
 const DEBRIS_TEXTURE_R = 10;
 
-const TICK_MS = 1000 / TICK_RATE;
 const BEAM_LIFE_MS = 110;
 const BLIP_LIFE_MS = 380;
 const TEXTURE_RESOLUTION = 6;
@@ -69,6 +69,8 @@ export class BattleRenderer {
   /** World radius of each debris piece, so it can be rescaled when zooming out. */
   private readonly debrisRadius = new Map<number, number>();
   private debrisScale = 1;
+  /** Expired debris sprites fading out. */
+  private fading: { sprite: Sprite; born: number }[] = [];
   private readonly ships = new Container();
   private readonly fx = new Graphics();
   private readonly ghost = new Sprite();
@@ -79,6 +81,10 @@ export class BattleRenderer {
   private ghostTextures: Texture[] = [];
   private ghostAnchors: [number, number][] = [];
   private readonly sprites: Sprite[] = [];
+  /** Class and team each sprite was made for (a slot can change hands after a deployment removal). */
+  private readonly spriteKind: number[] = [];
+  /** Remove tool: pointer position and pick radius in world units, or null when not in use. */
+  private eraser: { x: number; y: number; r: number } | null = null;
 
   private prev: Frame | null = null;
   private curr: Frame | null = null;
@@ -226,6 +232,13 @@ export class BattleRenderer {
       this.blips.push({ x: s.x, y: s.y, r: 3, color: DEBRIS_COLOR, born: now, blast: true });
       s.destroy();
     }
+    for (const d of frame.debrisExpired) {
+      const s = this.debrisSprites.get(d);
+      if (!s) continue;
+      this.debrisSprites.delete(d);
+      this.debrisRadius.delete(d);
+      this.fading.push({ sprite: s, born: now });
+    }
     for (let k = 0; k < frame.blasts.length; k += 4) {
       this.blips.push({
         x: frame.blasts[k]!,
@@ -360,6 +373,15 @@ export class BattleRenderer {
     const halfW = this.screenW / 2 / this.cam.zoom, halfH = this.screenH / 2 / this.cam.zoom;
     const x0 = Math.max(0, this.cam.x - halfW), y0 = Math.max(0, this.cam.y - halfH);
     const x1 = Math.min(f.width, this.cam.x + halfW), y1 = Math.min(f.height, this.cam.y + halfH);
+    if (f.target) {
+      const tx = ox + f.target.x * m, ty = oy + f.target.y * m;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
     ctx.lineWidth = 1;
     ctx.strokeRect(ox + x0 * m + 0.5, oy + y0 * m + 0.5, Math.max(1, (x1 - x0) * m - 1), Math.max(1, (y1 - y0) * m - 1));
@@ -379,6 +401,17 @@ export class BattleRenderer {
     this.ghost.anchor.set(...this.ghostAnchors[c]!);
     this.ghost.position.set(p.x, p.y);
     this.ghost.visible = true;
+  }
+
+  /** Shows the remove tool's pick ring under the pointer (screen px; null hides it). */
+  setEraser(sx: number | null, sy = 0, radiusPx = 0): void {
+    const p = sx === null ? null : this.screenToWorld(sx, sy);
+    this.eraser = p ? { x: p.x, y: p.y, r: radiusPx / this.cam.zoom } : null;
+  }
+
+  /** Current zoom, screen pixels per world unit. */
+  get zoom(): number {
+    return this.cam.zoom;
   }
 
   // ---------- Frame ----------
@@ -426,10 +459,22 @@ export class BattleRenderer {
       for (const [d, s] of this.debrisSprites) s.scale.set((this.debrisRadius.get(d)! / DEBRIS_TEXTURE_R) * shipScale);
     }
 
+    this.fading = this.fading.filter(({ sprite, born }) => {
+      const k = (now - born) / DEBRIS_FADE_MS;
+      if (k >= 1) {
+        sprite.destroy();
+        return false;
+      }
+      sprite.alpha = 1 - k;
+      return true;
+    });
+
     // Ships, interpolated between the previous and current frame.
-    const t = Math.min(1, (now - this.currAt) / TICK_MS);
-    const p = this.prev;
+    const t = Math.min(1, (now - this.currAt) / f.tickMs);
+    // After a deployment removal the same index can be a different ship: don't blend those.
+    const p = this.prev && this.prev.rosterVersion === f.rosterVersion ? this.prev : null;
     if (this.interp.length < f.count * 2) this.interp = new Float32Array(Math.max(f.count * 2, this.interp.length * 2));
+    for (let i = f.count; i < this.sprites.length; i++) this.sprites[i]!.visible = false;
     for (let i = 0; i < f.count; i++) {
       let x = f.pos[i * 4]!, y = f.pos[i * 4 + 1]!;
       if (p && i < p.count && p.alive[i]) {
@@ -452,6 +497,11 @@ export class BattleRenderer {
     // Effects. Line widths are in screen pixels.
     const g = this.fx.clear();
     const lw = 1 / zoom;
+    if (f.target) this.drawTarget(g, f.target.x, f.target.y, zoom, now);
+    if (this.eraser) {
+      const e = this.eraser;
+      g.circle(e.x, e.y, e.r).fill({ color: 0xffffff, alpha: 0.06 }).stroke({ width: lw, color: 0xffffff, alpha: 0.7 });
+    }
     this.beams = this.beams.filter((b) => now - b.born < BEAM_LIFE_MS && b.from < f.count && b.to < f.count);
     for (const b of this.beams) {
       const a = 1 - (now - b.born) / BEAM_LIFE_MS;
@@ -461,7 +511,7 @@ export class BattleRenderer {
     }
     // Missiles: a dot with a short tail, extrapolated along their velocity between frames.
     for (let m = 0; m < f.missiles.length; m += 5) {
-      const vx = f.missiles[m + 2]!, vy = f.missiles[m + 3]!;
+      const vx = f.missiles[m + 2]!, vy = f.missiles[m + 3]!; // per tick, so t (in ticks) extrapolates
       const x = f.missiles[m]! + vx * t, y = f.missiles[m + 1]! + vy * t;
       const color = TEAM_COLORS[f.missiles[m + 4] as 0 | 1];
       g.moveTo(x - vx * 2.2 * shipScale, y - vy * 2.2 * shipScale).lineTo(x, y).stroke({ width: lw * 1.2, color, alpha: 0.55 });
@@ -482,6 +532,21 @@ export class BattleRenderer {
     }
 
     this.drawMinimap(f);
+  }
+
+  /** The player's target point: a reticle of constant screen size with a slow pulse. */
+  private drawTarget(g: Graphics, x: number, y: number, zoom: number, now: number): void {
+    const px = 1 / zoom;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 320);
+    const r = 11 * px;
+    const color = 0xffffff;
+    g.circle(x, y, r * (1.5 + pulse * 0.5)).stroke({ width: px, color, alpha: 0.25 + 0.2 * (1 - pulse) });
+    g.circle(x, y, r).stroke({ width: px * 1.4, color, alpha: 0.9 });
+    g.circle(x, y, 1.6 * px).fill({ color, alpha: 0.9 });
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      g.moveTo(x + dx * r * 0.45, y + dy * r * 0.45).lineTo(x + dx * r * 1.55, y + dy * r * 1.55);
+    }
+    g.stroke({ width: px * 1.4, color, alpha: 0.9 });
   }
 
   /**
@@ -538,11 +603,17 @@ export class BattleRenderer {
   private sprite(i: number, cls: number, team: number): Sprite {
     let s = this.sprites[i];
     if (!s) {
-      s = new Sprite(this.textures[cls]!);
+      s = new Sprite();
+      this.sprites[i] = s;
+      this.spriteKind[i] = -1;
+      this.ships.addChild(s);
+    }
+    const kind = cls * 2 + team;
+    if (this.spriteKind[i] !== kind) {
+      s.texture = this.textures[cls]!;
       s.anchor.set(...this.anchors[cls]!);
       s.tint = TEAM_COLORS[team as 0 | 1];
-      this.sprites[i] = s;
-      this.ships.addChild(s);
+      this.spriteKind[i] = kind;
     }
     return s;
   }

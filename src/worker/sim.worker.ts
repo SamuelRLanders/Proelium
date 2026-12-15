@@ -9,7 +9,11 @@ import type { Frame, ToWorker } from "./protocol";
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_STEPS_PER_LOOP = 4;
+const MIN_SPEED = 0.25;
+const MAX_SPEED = 4;
 
+/** Playback speed multiplier: only changes how often ticks run, never what they compute. */
+let speed = 1;
 let battle: Battle | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let last = 0;
@@ -20,6 +24,7 @@ const deaths: number[] = [];
 const blasts: number[] = [];
 const debrisAdded: number[] = [];
 const debrisRemoved: number[] = [];
+const debrisExpired: number[] = [];
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
@@ -40,7 +45,31 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       }
       break;
     case "ready":
+      lastSeq = msg.seq;
       if (battle && battle.phase === "deploy") battle.queue({ kind: "ready", tick: battle.tick, player: PLAYER });
+      break;
+    case "remove":
+      lastSeq = msg.seq;
+      if (battle && battle.phase === "deploy") {
+        battle.queue({ kind: "remove", tick: battle.tick, player: PLAYER, x: msg.x, y: msg.y, radius: msg.radius });
+      }
+      break;
+    case "target":
+      lastSeq = msg.seq;
+      if (battle && battle.phase === "battle") {
+        battle.queue(
+          msg.point
+            ? { kind: "target", tick: battle.tick, player: PLAYER, x: msg.point.x, y: msg.point.y }
+            : { kind: "clearTarget", tick: battle.tick, player: PLAYER },
+        );
+      }
+      break;
+    case "yield":
+      lastSeq = msg.seq;
+      if (battle && battle.phase === "battle") battle.queue({ kind: "yield", tick: battle.tick, player: PLAYER });
+      break;
+    case "speed":
+      speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, msg.value));
       break;
     case "stop":
       clearInterval(timer);
@@ -54,18 +83,20 @@ function loop(): void {
   const now = performance.now();
   acc += now - last;
   last = now;
+  const tickMs = TICK_MS / speed;
   let steps = 0;
-  while (acc >= TICK_MS && steps < MAX_STEPS_PER_LOOP) {
+  while (acc >= tickMs && steps < MAX_STEPS_PER_LOOP) {
     battle.step();
     shots.push(...battle.shots);
     deaths.push(...battle.deaths);
     blasts.push(...battle.blasts);
     for (const d of battle.debrisAdded) debrisAdded.push(d, battle.dx[d]!, battle.dy[d]!, battle.dr[d]!);
     debrisRemoved.push(...battle.debrisRemoved);
-    acc -= TICK_MS;
+    debrisExpired.push(...battle.debrisExpired);
+    acc -= tickMs;
     steps++;
   }
-  if (steps === MAX_STEPS_PER_LOOP) acc = Math.min(acc, TICK_MS); // fell behind: slow down, don't spiral
+  if (steps === MAX_STEPS_PER_LOOP) acc = Math.min(acc, tickMs); // fell behind: slow down, don't spiral
   if (steps > 0) post();
   if (battle.phase === "over") clearInterval(timer);
 }
@@ -93,8 +124,11 @@ function post(): void {
     tick: b.tick,
     phase: b.phase,
     winner: b.winner,
-    deployTicks: b.deployTicks,
+    yielded: b.yielded,
     battleStartTick: b.battleStartTick,
+    tickMs: TICK_MS / speed,
+    rosterVersion: b.rosterVersion,
+    target: b.hasTarget[PLAYER] ? { x: b.targetX[PLAYER], y: b.targetY[PLAYER] } : null,
     width: b.width,
     height: b.height,
     count: n,
@@ -108,6 +142,7 @@ function post(): void {
     blasts: Float32Array.from(blasts),
     debrisAdded: Float32Array.from(debrisAdded),
     debrisRemoved: Int32Array.from(debrisRemoved),
+    debrisExpired: Int32Array.from(debrisExpired),
     stock: { ...b.stock[PLAYER] },
     aliveCount: [b.aliveCount[0], b.aliveCount[1]],
     lastSeq,
@@ -117,8 +152,10 @@ function post(): void {
   blasts.length = 0;
   debrisAdded.length = 0;
   debrisRemoved.length = 0;
+  debrisExpired.length = 0;
   self.postMessage(frame, [
     frame.pos.buffer, frame.team.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer,
     frame.deaths.buffer, frame.missiles.buffer, frame.blasts.buffer, frame.debrisAdded.buffer, frame.debrisRemoved.buffer,
+    frame.debrisExpired.buffer,
   ]);
 }

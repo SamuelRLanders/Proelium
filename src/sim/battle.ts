@@ -10,8 +10,14 @@ import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
  * ticks, every run produces bit-identical state. Only +, -, *, /, sqrt and floor are used on
  * floats; all randomness comes from the seeded Rng.
  *
- * Ships are stored struct-of-arrays. Slots are appended and never reused, so a ship's index
- * is a stable id for the renderer. Debris works the same way.
+ * Ships are stored struct-of-arrays. Once the battle starts, slots are appended and never
+ * reused, so a ship's index is a stable id for the renderer. During deployment a removed group
+ * is compacted out (nothing refers to ship indices yet) and `rosterVersion` goes up, so the
+ * renderer knows indices moved. Debris slots are never reused.
+ *
+ * Movement: each ship only sees enemies within DETECTION_RANGE. It attacks the nearest one it
+ * sees; with none in sight it flies to its side's target point, or else to the map center, and
+ * circles it there.
  *
  * Debris: a destroyed ship breaks into a few static pieces, more for bigger hulls. Ships steer
  * around debris ahead of them and away from debris beside them; one that hits a piece anyway
@@ -30,8 +36,11 @@ export interface BattleSetup {
   /** Battlefield size in world units. */
   width: number;
   height: number;
-  /** Ticks of deployment before the battle starts. */
-  deployTicks: number;
+  /**
+   * Ticks of deployment before the battle starts on its own. Leave it out to wait for the
+   * player's ready input, however long that takes.
+   */
+  deployTicks?: number;
   /** The human player's fleet: what they may place. The enemy fleet is generated from the seed. */
   playerFleet: Fleet;
 }
@@ -47,8 +56,8 @@ export interface SpawnInput {
 }
 
 /**
- * A player is done deploying. Once the human player is ready, the battle starts at that tick
- * instead of waiting out the deployment clock. (The enemy AI is always ready.)
+ * A player is done deploying. Once the human player is ready, the battle starts at that tick.
+ * Ignored while they still have ships to place. (The enemy AI is always ready.)
  */
 export interface ReadyInput {
   kind: "ready";
@@ -56,7 +65,43 @@ export interface ReadyInput {
   player: number;
 }
 
-export type Input = SpawnInput | ReadyInput;
+/**
+ * During deployment, takes back the player's group nearest (x, y), if one of its ships is
+ * within `radius` of that point (measured to the hull's edge). The group returns to stock.
+ */
+export interface RemoveInput {
+  kind: "remove";
+  tick: number;
+  player: number;
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/** During battle, sets the point the player's ships head for when they see no enemy. */
+export interface TargetInput {
+  kind: "target";
+  tick: number;
+  player: number;
+  x: number;
+  y: number;
+}
+
+/** Clears the player's target point: idle ships go back to heading for the map center. */
+export interface ClearTargetInput {
+  kind: "clearTarget";
+  tick: number;
+  player: number;
+}
+
+/** During battle, a player gives up: the battle ends at once and the other side wins. */
+export interface YieldInput {
+  kind: "yield";
+  tick: number;
+  player: number;
+}
+
+export type Input = SpawnInput | ReadyInput | RemoveInput | TargetInput | ClearTargetInput | YieldInput;
 
 const RAM = 0, LASER = 1, MISSILE = 2;
 
@@ -105,12 +150,26 @@ const DRONE_OFFSETS = [0, -4.5, -4, 2.5, 4, 2.5];
 
 /** Ticks between nearest-enemy searches (staggered per ship). */
 const RETARGET_TICKS = 10;
+/** How far every ship can see enemies, world units (twice a frigate's laser range). */
+export const DETECTION_RANGE = 600;
+const DETECTION_RANGE_SQ = DETECTION_RANGE * DETECTION_RANGE;
+/**
+ * Ships with nothing in sight circle their goal point (target or map center) instead of piling
+ * onto it: orbits are ORBIT_RADIUS plus up to 3 ORBIT_SPREAD steps (per ship), and within
+ * ORBIT_BAND of its orbit a ship blends from flying in to flying around, at ORBIT_SPEED of top speed.
+ */
+const ORBIT_RADIUS = 220;
+const ORBIT_SPREAD = 45;
+const ORBIT_BAND = 140;
+const ORBIT_SPEED = 0.7;
 const SEPARATION_GAP = 6;
 
 /** Damage a ship takes when it hits a piece of debris. */
 export const DEBRIS_DAMAGE = 16;
 /** Ticks before new debris can damage ships: time for nearby ships to move clear. */
 export const DEBRIS_ARM_TICKS = TICK_RATE;
+/** Ticks debris lasts before it drifts apart and disappears. */
+export const DEBRIS_LIFE_TICKS = 7 * TICK_RATE;
 /** Debris pieces a ship leaves: 1 + floor(radius / DEBRIS_PER_RADIUS). */
 const DEBRIS_PER_RADIUS = 4;
 /** Ships look this many ticks of travel ahead for debris to steer around. */
@@ -121,23 +180,28 @@ const AVOID_MARGIN = 8;
 const AVOID_SWERVE = 2.5;
 const AVOID_BRAKE = 0.8;
 const AVOID_AGILITY = 3;
+/** A ship slower than this fraction of its top speed while it wants to move is held up... */
+const STUCK_SPEED_SQ = 0.15 * 0.15;
+/** ...and after this many ticks of that, it ignores debris entirely. */
+const STUCK_TICKS = 2 * TICK_RATE;
 /** Largest debris radius, so collision queries know how far to look. */
 const MAX_DEBRIS_RADIUS = Math.max(...SHIP_CLASS_IDS.map((id) => SHIP_CLASSES[id].radius)) * 0.75;
 const GRID_CELL = 48;
-/** Grid rings searched for a nearby enemy before falling back to scanning every ship. */
-const NEAR_RINGS = 4;
 
 export class Battle {
   readonly width: number;
   readonly height: number;
+  /** Ticks until the battle starts on its own, or Infinity to wait for the player. */
   readonly deployTicks: number;
 
   tick = 0;
   phase: Phase = "deploy";
   /** Set when phase is "over": the winning player, or -1 for a draw. */
   winner = -1;
-  /** Tick the battle phase began: deployTicks, or earlier if the player readied up. */
-  battleStartTick: number;
+  /** The player who yielded, or -1. */
+  yielded = -1;
+  /** Tick the battle phase began (-1 until then). */
+  battleStartTick = -1;
   /** Players who have said they are done deploying. */
   readonly ready: [boolean, boolean] = [false, true];
 
@@ -158,10 +222,22 @@ export class Battle {
   readonly cooldown = new Int32Array(MAX_SHIPS);
   readonly target = new Int32Array(MAX_SHIPS);
   readonly retarget = new Int32Array(MAX_SHIPS);
+  /** Ticks a ship has been held nearly still by debris while trying to move (see STUCK_TICKS). */
+  readonly blocked = new Int32Array(MAX_SHIPS);
   readonly team = new Uint8Array(MAX_SHIPS);
   /** Index into SHIP_CLASS_IDS. */
   readonly cls = new Uint8Array(MAX_SHIPS);
   readonly alive = new Uint8Array(MAX_SHIPS);
+  /** Which placement each ship came from: drones placed together share a group. */
+  readonly group = new Int32Array(MAX_SHIPS);
+  private nextGroup = 0;
+  /** Goes up whenever deployment removals shift ship indices. */
+  rosterVersion = 0;
+
+  /** Each player's target point, if set: idle ships fly there instead of to the center. */
+  readonly hasTarget: [boolean, boolean] = [false, false];
+  readonly targetX: [number, number] = [0, 0];
+  readonly targetY: [number, number] = [0, 0];
 
   /**
    * Missiles in flight, stored compactly (a detonated missile is replaced by the last one).
@@ -197,9 +273,14 @@ export class Battle {
   readonly dalive = new Uint8Array(MAX_DEBRIS);
   /** Tick from which each piece can damage ships. */
   readonly darmed = new Int32Array(MAX_DEBRIS);
-  /** Debris events from the last step: indices of pieces created, and of pieces destroyed. */
+  /** Tick at which each piece disappears. Pieces are created in order, so this only increases. */
+  readonly dexpire = new Int32Array(MAX_DEBRIS);
+  /** First piece that hasn't reached its expiry tick yet. */
+  private debrisExpireCursor = 0;
+  /** Debris events from the last step: pieces created, destroyed by a ship, and expired. */
   readonly debrisAdded: number[] = [];
   readonly debrisRemoved: number[] = [];
+  readonly debrisExpired: number[] = [];
 
   /** Every input applied so far, in order. Setup + this list is a full replay. */
   readonly inputLog: Input[] = [];
@@ -214,8 +295,7 @@ export class Battle {
   constructor(setup: BattleSetup) {
     this.width = setup.width;
     this.height = setup.height;
-    this.deployTicks = setup.deployTicks;
-    this.battleStartTick = setup.deployTicks;
+    this.deployTicks = setup.deployTicks ?? Infinity;
     this.rng = new Rng(setup.seed);
     this.stock = [parseFleet(setup.playerFleet) ?? emptyFleet(), emptyFleet()];
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
@@ -237,17 +317,16 @@ export class Battle {
     this.blasts.length = 0;
     this.debrisAdded.length = 0;
     this.debrisRemoved.length = 0;
+    this.debrisExpired.length = 0;
     if (this.phase === "over") return;
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
       const input = this.pending.shift()!;
-      if (input.kind === "ready") {
-        if (this.phase === "deploy" && !this.ready[input.player as 0 | 1]) {
-          this.ready[input.player as 0 | 1] = true;
-          this.inputLog.push(input);
-        }
-      } else if (this.spawn(input.player, input.classId, input.x, input.y)) {
-        this.inputLog.push(input);
+      if (this.apply(input)) this.inputLog.push(input);
+      // A yield ends the battle on the spot: nothing else happens this tick.
+      if (this.yielded >= 0) {
+        this.tick++;
+        return;
       }
     }
 
@@ -258,6 +337,7 @@ export class Battle {
     }
 
     if (this.phase === "battle") {
+      this.expireDebris();
       this.grid.build(this.x, this.y, this.alive, this.count);
       if (this.debrisDirty) {
         this.debrisGrid.build(this.dx, this.dy, this.dalive, this.debrisCount);
@@ -271,6 +351,44 @@ export class Battle {
     this.tick++;
   }
 
+  /** Applies one input. Returns whether it changed anything (only those are logged). */
+  private apply(input: Input): boolean {
+    const p = input.player;
+    if (p !== PLAYER && p !== ENEMY) return false;
+    switch (input.kind) {
+      case "ready":
+        if (this.phase !== "deploy" || this.ready[p] || !this.allPlaced(p)) return false;
+        this.ready[p] = true;
+        return true;
+      case "remove":
+        return this.phase === "deploy" && this.removeNear(p, input.x, input.y, input.radius);
+      case "target":
+        if (this.phase !== "battle") return false;
+        this.hasTarget[p] = true;
+        this.targetX[p] = clamp(input.x, 0, this.width);
+        this.targetY[p] = clamp(input.y, 0, this.height);
+        return true;
+      case "clearTarget":
+        if (this.phase !== "battle" || !this.hasTarget[p]) return false;
+        this.hasTarget[p] = false;
+        return true;
+      case "yield":
+        if (this.phase !== "battle") return false;
+        this.yielded = p;
+        this.winner = p === PLAYER ? ENEMY : PLAYER;
+        this.phase = "over";
+        return true;
+      default:
+        return this.spawn(p, input.classId, input.x, input.y);
+    }
+  }
+
+  /** Whether a player has no groups left to place. */
+  allPlaced(player: number): boolean {
+    const stock = this.stock[player as 0 | 1];
+    return SHIP_CLASS_IDS.every((id) => stock[id] === 0);
+  }
+
   /** Places one group for a player if they have stock left. Returns whether it was placed. */
   spawn(player: number, classId: ShipClassId, px: number, py: number): boolean {
     const stock = this.stock[player];
@@ -279,15 +397,68 @@ export class Battle {
     const s = CLASS_STATS[c]!;
     if (this.count + s.groupSize > MAX_SHIPS) return false;
     stock[classId]--;
+    const group = this.nextGroup++;
     for (let k = 0; k < s.groupSize; k++) {
       const ox = s.groupSize > 1 ? DRONE_OFFSETS[k * 2]! : 0;
       const oy = s.groupSize > 1 ? DRONE_OFFSETS[k * 2 + 1]! : 0;
-      this.addShip(player, c, px + ox, py + oy);
+      this.addShip(player, c, px + ox, py + oy, group);
     }
     return true;
   }
 
-  private addShip(team: number, c: number, px: number, py: number): void {
+  /**
+   * Takes back the player's group with a ship nearest (px, py), if any is within `radius` of
+   * its hull. Only valid during deployment: no ship, missile or debris refers to ship indices
+   * yet, so the remaining ships are simply shifted down to keep the arrays packed.
+   */
+  private removeNear(player: number, px: number, py: number, radius: number): boolean {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < this.count; i++) {
+      if (!this.alive[i] || this.team[i] !== player) continue;
+      const dx = this.x[i]! - px, dy = this.y[i]! - py;
+      const d = Math.sqrt(dx * dx + dy * dy) - CLASS_STATS[this.cls[i]!]!.radius;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0 || bestD > radius) return false;
+    const group = this.group[best]!;
+    this.stock[player as 0 | 1][SHIP_CLASS_IDS[this.cls[best]!]!]++;
+
+    let w = 0;
+    for (let r = 0; r < this.count; r++) {
+      if (this.group[r] === group && this.team[r] === player) {
+        if (this.alive[r]) this.aliveCount[player as 0 | 1]--;
+        continue;
+      }
+      if (w !== r) {
+        this.x[w] = this.x[r]!;
+        this.y[w] = this.y[r]!;
+        this.vx[w] = this.vx[r]!;
+        this.vy[w] = this.vy[r]!;
+        this.hx[w] = this.hx[r]!;
+        this.hy[w] = this.hy[r]!;
+        this.hp[w] = this.hp[r]!;
+        this.cooldown[w] = this.cooldown[r]!;
+        this.target[w] = this.target[r]!;
+        this.retarget[w] = this.retarget[r]!;
+        this.blocked[w] = this.blocked[r]!;
+        this.team[w] = this.team[r]!;
+        this.cls[w] = this.cls[r]!;
+        this.alive[w] = this.alive[r]!;
+        this.group[w] = this.group[r]!;
+      }
+      w++;
+    }
+    for (let k = w; k < this.count; k++) this.alive[k] = 0;
+    this.count = w;
+    this.rosterVersion++;
+    return true;
+  }
+
+  private addShip(team: number, c: number, px: number, py: number, group: number): void {
     const i = this.count++;
     const x = clamp(px, 0, this.width);
     const y = clamp(py, 0, this.height);
@@ -306,9 +477,11 @@ export class Battle {
     this.cooldown[i] = s.cooldown > 0 ? i % s.cooldown : 0; // stagger first shots
     this.target[i] = -1;
     this.retarget[i] = 0;
+    this.blocked[i] = 0;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
+    this.group[i] = group;
     this.aliveCount[team as 0 | 1]++;
   }
 
@@ -324,9 +497,16 @@ export class Battle {
     const s = CLASS_STATS[this.cls[i]!]!;
     const x = this.x, y = this.y;
 
-    // Targeting: keep the current target, re-search for the nearest enemy every few ticks.
+    // Targeting: keep the current target while it's alive and in sight, and re-search for the
+    // nearest visible enemy every few ticks.
+    // A ship with nothing in sight also waits for its next search rather than searching every tick.
     let t = this.target[i]!;
-    if (t < 0 || !this.alive[t] || --this.retarget[i]! <= 0) {
+    let lost = false;
+    if (t >= 0) {
+      const ex = x[t]! - x[i]!, ey = y[t]! - y[i]!;
+      lost = !this.alive[t] || ex * ex + ey * ey > DETECTION_RANGE_SQ;
+    }
+    if (lost || --this.retarget[i]! <= 0) {
       t = this.nearestEnemy(i);
       this.target[i] = t;
       this.retarget[i] = RETARGET_TICKS + (i % RETARGET_TICKS);
@@ -371,12 +551,39 @@ export class Battle {
           }
         }
       }
+    } else {
+      // Nothing in sight: head for the side's target point, or the map center, and circle it.
+      const team = this.team[i] as 0 | 1;
+      const gx = this.hasTarget[team] ? this.targetX[team] : this.width / 2;
+      const gy = this.hasTarget[team] ? this.targetY[team] : this.height / 2;
+      const dx = gx - x[i]!, dy = gy - y[i]!;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
+      // radial is 1 far outside the orbit (fly straight in), -1 well inside (fly out), 0 on it.
+      const orbit = ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD;
+      const radial = clamp((d - orbit) / ORBIT_BAND, -1, 1);
+      const out = radial < 0 ? -radial : radial;
+      // Everyone circles the same way (clockwise on screen, y down), so orbits don't cross head-on.
+      const wx = ux * radial + uy * (1 - out);
+      const wy = uy * radial - ux * (1 - out);
+      const wl = Math.sqrt(wx * wx + wy * wy);
+      const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
+      dvx = (wx / wl) * sp;
+      dvy = (wy / wl) * sp;
     }
 
     // Steer around debris ahead.
     // (Applied after steering, with extra agility: see below.)
     const avoid = this.avoidDebris(i, s, dvx, dvy);
-    const avoidX = avoid[0]!, avoidY = avoid[1]!;
+    // A ship boxed in by debris would otherwise sit still forever: the longer it's held up, the
+    // less it cares, until it ploughs through (taking the damage).
+    const want2 = dvx * dvx + dvy * dvy;
+    const has2 = this.vx[i]! * this.vx[i]! + this.vy[i]! * this.vy[i]!;
+    const held = (avoid[0] !== 0 || avoid[1] !== 0) && want2 > s.speed * s.speed * 0.25 && has2 < s.speed * s.speed * STUCK_SPEED_SQ;
+    const b = held ? Math.min(STUCK_TICKS, this.blocked[i]! + 1) : Math.max(0, this.blocked[i]! - 2);
+    this.blocked[i] = b;
+    const patience = 1 - b / STUCK_TICKS;
+    const avoidX = avoid[0]! * patience, avoidY = avoid[1]! * patience;
 
     // Separation from nearby friendly ships so groups don't collapse into a point.
     const g = this.grid;
@@ -527,6 +734,16 @@ export class Battle {
     }
   }
 
+  /** Removes debris that has reached the end of its life. */
+  private expireDebris(): void {
+    while (this.debrisExpireCursor < this.debrisCount && this.dexpire[this.debrisExpireCursor]! <= this.tick) {
+      const d = this.debrisExpireCursor++;
+      if (!this.dalive[d]) continue;
+      this.dalive[d] = 0;
+      this.debrisExpired.push(d);
+    }
+  }
+
   /** Adds one piece of debris. Public for tests; normally only destroyed ships create it. */
   addDebris(px: number, py: number, r: number): void {
     if (this.debrisCount >= MAX_DEBRIS) return;
@@ -536,6 +753,7 @@ export class Battle {
     this.dr[d] = r;
     this.dalive[d] = 1;
     this.darmed[d] = this.tick + DEBRIS_ARM_TICKS;
+    this.dexpire[d] = this.tick + DEBRIS_LIFE_TICKS;
     this.debrisAdded.push(d);
     this.debrisDirty = true;
   }
@@ -654,8 +872,8 @@ export class Battle {
   }
 
   /**
-   * Nearest living enemy of ship i, or -1. Searches a few grid rings around the ship; if that
-   * can't prove the nearest, scans every ship (cheap compared to sweeping a huge empty grid).
+   * Nearest living enemy that ship i can see (within DETECTION_RANGE), or -1. Searches grid
+   * rings outward and stops as soon as no unsearched cell could hold anything closer.
    */
   nearestEnemy(i: number): number {
     const g = this.grid;
@@ -663,7 +881,7 @@ export class Battle {
     const team = this.team[i];
     const cx = g.cellX(px), cy = g.cellY(py);
     let best = -1;
-    let bestD2 = Infinity;
+    let bestD2 = DETECTION_RANGE_SQ;
 
     const scan = (gx: number, gy: number) => {
       if (gx < 0 || gy < 0 || gx >= g.cols || gy >= g.rows) return;
@@ -673,40 +891,31 @@ export class Battle {
         if (!this.alive[j] || this.team[j] === team) continue;
         const dx = this.x[j]! - px, dy = this.y[j]! - py;
         const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2 || (d2 === bestD2 && j < best)) {
+        if (d2 < bestD2 || (d2 === bestD2 && (best < 0 || j < best))) {
           bestD2 = d2;
           best = j;
         }
       }
     };
 
-    for (let r = 0; r <= NEAR_RINGS; r++) {
+    // Every cell beyond ring r is at least r * cellSize away, so past this ring nothing is in range.
+    const rings = Math.ceil(DETECTION_RANGE / g.cellSize);
+    for (let r = 0; r <= rings; r++) {
       if (r === 0) scan(cx, cy);
       else {
-        for (let gx = cx - r; gx <= cx + r; gx++) {
+        // Skip the parts of the ring that fall off the grid.
+        if (cx - r < 0 && cy - r < 0 && cx + r >= g.cols && cy + r >= g.rows) break;
+        for (let gx = Math.max(0, cx - r); gx <= Math.min(g.cols - 1, cx + r); gx++) {
           scan(gx, cy - r);
           scan(gx, cy + r);
         }
-        for (let gy = cy - r + 1; gy <= cy + r - 1; gy++) {
+        for (let gy = Math.max(0, cy - r + 1); gy <= Math.min(g.rows - 1, cy + r - 1); gy++) {
           scan(cx - r, gy);
           scan(cx + r, gy);
         }
       }
-      // Every cell beyond ring r is at least r * cellSize away from the query point.
       const reach = r * g.cellSize;
       if (best >= 0 && bestD2 <= reach * reach) return best;
-    }
-
-    best = -1;
-    bestD2 = Infinity;
-    for (let j = 0; j < this.count; j++) {
-      if (!this.alive[j] || this.team[j] === team) continue;
-      const dx = this.x[j]! - px, dy = this.y[j]! - py;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = j;
-      }
     }
     return best;
   }
@@ -753,12 +962,19 @@ export function stateHash(b: Battle): number {
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
   }
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
+  for (const p of [0, 1] as const) {
+    h = Math.imul(h ^ (b.hasTarget[p] ? 1 : 0), 0x01000193);
+    const w = new Uint32Array(new Float64Array([b.targetX[p], b.targetY[p]]).buffer);
+    for (const v of w) h = Math.imul(h ^ v, 0x01000193);
+  }
+  h = Math.imul(h ^ (b.yielded + 1), 0x01000193);
   h = Math.imul(h ^ b.debrisCount, 0x01000193);
   for (let d = 0; d < b.debrisCount; d++) {
     const w = new Uint32Array(new Float64Array([b.dx[d]!, b.dy[d]!, b.dr[d]!]).buffer);
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
     h = Math.imul(h ^ b.dalive[d]!, 0x01000193);
     h = Math.imul(h ^ b.darmed[d]!, 0x01000193);
+    h = Math.imul(h ^ b.dexpire[d]!, 0x01000193);
   }
   return h >>> 0;
 }
