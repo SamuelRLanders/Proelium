@@ -1,9 +1,8 @@
-import { randomFleet } from "./ai";
-import { confinePoint, EDGE_NORMALS, edgeEntry, inArena, makeArena, spiral, type Arena } from "./arena";
+import { confinePoint, EDGE_NORMALS, inArena, makeArena, spiral, type Arena } from "./arena";
 import { MAX_SHIPS, TICK_RATE } from "./constants";
-import { ACTIONS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, parsePrograms, type CompiledProgram, type Programs } from "./programs";
-import { emptyFleet, parseFleet, type Fleet } from "./fleet";
+import type { Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
+import { ACTIONS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, parsePrograms, type CompiledProgram, type Programs } from "./programs";
 import { ShipRegistry } from "./registry";
 import { Rng } from "./rng";
 import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
@@ -11,30 +10,31 @@ import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from 
 /**
  * The simulation of one hex: an independent arena (a hexagon, see arena.ts) with its own ships,
  * spatial grid and local coordinates. Hexes never interact directly; the world sim (world.ts)
- * owns them and steps each one on the shared global tick.
+ * owns them, steps each one on the shared global tick, and carries ships across edges: a ship
+ * that reaches the edge it was sent to (or the flagship, steered into an edge) leaves the hex and
+ * shows up in `departures`, and the world hands it to the neighbour's `arrive`.
  *
- * The prototype battle: the player's flagship and fleet start in formation around the centre ("approach"),
- * the bot fleet flies in through one edge after a few seconds ("battle"), and the battle ends
- * when one side has no ships left ("over").
+ * A battle is simply both sides having ships here. Nothing ends when one side is gone: the hex
+ * keeps running as long as the world keeps it.
  *
- * Deterministic: given the same setup and the same inputs at the same ticks, every run produces
- * bit-identical state. Only +, -, *, /, sqrt and floor are used on
- * floats; all randomness comes from the seeded Rng.
+ * Deterministic: given the same setup, the same inputs at the same ticks and the same arrivals,
+ * every run produces bit-identical state. Only +, -, *, /, sqrt and floor are used on floats;
+ * all randomness comes from the seeded Rng.
  *
- * Ships are stored struct-of-arrays. Slots are appended and never reused, so within a hex a
- * ship's index is a stable id for the renderer; across hexes ships are known by global id.
+ * Ships are stored struct-of-arrays. The slot of a ship that dies or leaves is reused by the next
+ * ship to arrive, so a slot is only a ship's place here; across hexes and over time ships are
+ * known by global id (`gid`).
  *
  * Movement: each ship only sees enemies within DETECTION_RANGE, and acts on its class's program
  * (programs.ts). The default: attack the enemy it sees (the one its player marked, if in sight,
  * else the nearest); with none in sight fly to its side's waypoint, or else to the map center,
- * and circle it there. A flagship is flown by its player instead (steer inputs): it goes where
- * it's steered, or holds still, and only picks its own targets to fire at.
+ * and circle it there. A ship sent to an edge flies there instead, firing at whatever comes in
+ * range. A flagship is flown by its player (steer inputs): it goes where it's steered, or holds
+ * still, and only picks its own targets to fire at.
  */
 
 export const PLAYER = 0;
 export const ENEMY = 1;
-
-export type Phase = "approach" | "battle" | "over";
 
 export interface HexSetup {
   seed: number;
@@ -42,19 +42,10 @@ export interface HexSetup {
   radius: number;
   /** Global tick the hex starts at, so a hex created mid-game runs on the shared clock. Default 0. */
   startTick?: number;
-  /** The human player's fleet, which starts in formation around their flagship at the centre. */
-  playerFleet: Fleet;
-  /** The bot fleet. Default: random, from the seed, costing as much as the player's fleet. */
-  enemyFleet?: Fleet;
-  /** Ticks until the bot fleet flies in. Default ENEMY_ARRIVAL_TICKS. */
-  enemyArrivalTicks?: number;
+  /** Ships placed at the start (see `fleetFormation`). */
+  ships?: ShipPlacement[];
   /** Behavior programs for some ship classes; the rest run DEFAULT_PROGRAM. */
   programs?: Programs;
-  /**
-   * Tests: place exactly these ships instead. Then there's no formation, no flagship unless one
-   * is listed, and no bot arrival, and the battle starts at once.
-   */
-  ships?: ShipPlacement[];
 }
 
 export interface ShipPlacement {
@@ -62,6 +53,27 @@ export interface ShipPlacement {
   classId: ShipClassId;
   x: number;
   y: number;
+}
+
+/** A ship on its way out of a hex, with everything it takes along to the next one. */
+export interface ShipState {
+  gid: number;
+  team: number;
+  /** Index into SHIP_CLASS_IDS. */
+  cls: number;
+  /** Where it left, in the old hex's coordinates. */
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hx: number;
+  hy: number;
+  hp: number;
+  cooldown: number;
+  /** The edge it left through (index into EDGE_NORMALS). */
+  edge: number;
+  /** It was its side's flagship. */
+  flagship: boolean;
 }
 
 /** Sets the point the player's ships head for when they see no enemy. */
@@ -81,20 +93,8 @@ export interface ClearWaypointInput {
 }
 
 /**
- * Steers the player's flagship: it heads in direction (dx, dy) at top speed, or with (0, 0) slows
- * to a stop and holds still. Only the direction matters, not the length.
- */
-export interface SteerInput {
-  kind: "steer";
-  tick: number;
-  player: number;
-  dx: number;
-  dy: number;
-}
-
-/**
  * Marks an enemy ship, named by its global id: every one of the player's ships that sees it
- * attacks it ahead of anything else. The mark lasts until it's cleared or the ship is destroyed.
+ * attacks it ahead of anything else. The mark lasts until it's cleared or the ship is gone.
  */
 export interface MarkInput {
   kind: "mark";
@@ -108,6 +108,18 @@ export interface ClearMarkInput {
   kind: "clearMark";
   tick: number;
   player: number;
+}
+
+/**
+ * Steers the player's flagship: it heads in direction (dx, dy) at top speed, or with (0, 0) slows
+ * to a stop and holds still. Only the direction matters, not the length.
+ */
+export interface SteerInput {
+  kind: "steer";
+  tick: number;
+  player: number;
+  dx: number;
+  dy: number;
 }
 
 export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput;
@@ -180,12 +192,31 @@ const SEPARATION_GAP = 6;
 const GRID_CELL = 48;
 /** Rammers aim at where their target will be in up to this many ticks. */
 const RAM_LEAD_TICKS = 30;
-/** Ticks from the start until the bot fleet flies in. */
-export const ENEMY_ARRIVAL_TICKS = 3 * TICK_RATE;
-/** Distance between neighbouring cells of the starting formation and the bot fleet's entry rows. */
-const FORMATION_SPACING = 30;
-/** A random bot fleet is worth at least this many points, even against a tiny player fleet. */
-const MIN_ENEMY_POINTS = 30;
+/** Distance between neighbouring cells of a fleet formation (and of the bot fleets' entry rows). */
+export const FORMATION_SPACING = 30;
+/** A ship sent to an edge aims this far past it, so it arrives at speed rather than easing in. */
+const EXIT_OVERSHOOT = 40;
+/** A ship sent to an edge stays this far (beyond its hull) from the edge's ends, clear of the corners. */
+const EXIT_CORNER_CLEARANCE = 10;
+/** An arriving ship starts this far (beyond its hull) inside the edge it came in through. */
+const ARRIVAL_CLEARANCE = 2;
+/**
+ * The flagship leaves through an edge it touches when it's steered into it at least this steeply
+ * (cosine of the angle from the edge's normal; 0.25 is about 75 degrees), not when it skims along it.
+ */
+const FLAGSHIP_EXIT_COS = 0.25;
+
+/**
+ * A side's flagship at (cx, cy) with its fleet in a hexagonal formation around it, largest hulls
+ * innermost. Without `flagship`, the formation is just the fleet.
+ */
+export function fleetFormation(fleet: Fleet, cx: number, cy: number, team = PLAYER, flagship = true): ShipPlacement[] {
+  const order = [...FLEET_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
+  const classes: ShipClassId[] = flagship ? ["flagship"] : [];
+  for (const id of order) for (let k = 0; k < fleet[id]; k++) classes.push(id);
+  const cells = spiral(classes.length, FORMATION_SPACING);
+  return classes.map((classId, k) => ({ team, classId, x: cx + cells[k * 2]!, y: cy + cells[k * 2 + 1]! }));
+}
 
 export class HexSim {
   readonly arena: Arena;
@@ -194,22 +225,16 @@ export class HexSim {
   readonly height: number;
   /** Global tick this hex started at. */
   readonly startTick: number;
-  /** Tick the bot fleet flies in (-1 if it never does). */
-  readonly enemyArrivalTick: number;
 
   /** The global tick this hex will run next. */
   tick: number;
-  phase: Phase = "approach";
-  /** Set when phase is "over": the winning player, or -1 for a draw. */
-  winner = -1;
-  /** Tick the battle phase began (-1 until then). */
-  battleStartTick = -1;
-  /** Each side's flagship slot, or -1 (none, or destroyed). */
+  /** Each side's flagship slot, or -1 (none here, or destroyed). */
   readonly flagship: [number, number] = [-1, -1];
 
-  /** Ships currently alive on the board, per player. */
+  /** Ships currently alive in the hex, per player. */
   readonly aliveCount: [number, number] = [0, 0];
 
+  /** Slots in use so far (some may be free again: check `alive`). */
   count = 0;
   readonly x = new Float64Array(MAX_SHIPS);
   readonly y = new Float64Array(MAX_SHIPS);
@@ -228,6 +253,8 @@ export class HexSim {
   readonly alive = new Uint8Array(MAX_SHIPS);
   /** Each ship's global id in the world's ShipRegistry: permanent, unlike its slot here. */
   readonly gid = new Int32Array(MAX_SHIPS);
+  /** The edge each ship has been sent to (it leaves the hex there), or -1. */
+  readonly exitEdge = new Int8Array(MAX_SHIPS);
 
   /** Each player's waypoint, if set: idle ships fly there instead of to the center. */
   readonly hasWaypoint: [boolean, boolean] = [false, false];
@@ -240,26 +267,32 @@ export class HexSim {
   readonly steerY: [number, number] = [0, 0];
 
   /**
-   * Events from the last step: laser [shooter, target] pairs, destroyed ship indices, and ram
-   * hits as [x, y] pairs (where the two hulls met).
+   * Events from the last step: laser [shooter, target] slot pairs, destroyed ships as
+   * [x, y, class, team] quadruples, and ram hits as [x, y] pairs (where the two hulls met).
    */
   readonly shots: number[] = [];
   readonly deaths: number[] = [];
   readonly rams: number[] = [];
+  /** Ships that left the hex in the last step, in the order they left. */
+  readonly departures: ShipState[] = [];
 
-  /** Every input applied so far, in order. Setup + this list is a full replay. */
+  /** Every input applied so far, in order. Setup + this list (+ arrivals) is a full replay. */
   readonly inputLog: Input[] = [];
 
-  private readonly rng: Rng;
+  /** Seeded randomness for this hex (nothing draws from it yet). */
+  readonly rng: Rng;
   private readonly grid: SpatialGrid;
   private pending: Input[] = [];
-  private readonly enemyFleet: Fleet | null;
   /** Each class's compiled program, by class index. */
   private readonly programs: CompiledProgram[];
+  /** Freed slots, reused last-freed first. */
+  private readonly free: number[] = [];
+  /** Ships that reached their edge during this step, as [slot, edge] pairs. */
+  private readonly exits: number[] = [];
 
   /**
    * `registry` is the world's ship registry, where this hex's ships get their global ids, and
-   * `hexId` is this hex's index in the world. A standalone hex (tests) gets its own registry.
+   * `hexId` is this hex's permanent id in the world. A standalone hex (tests) gets its own registry.
    */
   constructor(
     setup: HexSetup,
@@ -274,19 +307,20 @@ export class HexSim {
     this.rng = new Rng(setup.seed);
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
     this.target.fill(-1);
-    this.enemyFleet = setup.enemyFleet ? parseFleet(setup.enemyFleet) : null;
+    this.exitEdge.fill(-1);
     const programs = parsePrograms(setup.programs);
     this.programs = SHIP_CLASS_IDS.map((id) => compileProgram((id === "flagship" ? null : programs[id]) ?? DEFAULT_PROGRAM));
+    for (const p of setup.ships ?? []) this.spawn(p.team, p.classId, p.x, p.y);
+  }
 
-    if (setup.ships) {
-      for (const p of setup.ships) this.spawnShip(p.team, CLASS_INDEX[p.classId], p.x, p.y);
-      this.enemyArrivalTick = -1;
-      this.phase = "battle";
-      this.battleStartTick = this.tick;
-      return;
-    }
-    this.enemyArrivalTick = this.tick + (setup.enemyArrivalTicks ?? ENEMY_ARRIVAL_TICKS);
-    this.placeFormation(parseFleet(setup.playerFleet) ?? emptyFleet());
+  /** Both sides have ships here. */
+  get battle(): boolean {
+    return this.aliveCount[PLAYER] > 0 && this.aliveCount[ENEMY] > 0;
+  }
+
+  /** Ships alive here, both sides. */
+  get ships(): number {
+    return this.aliveCount[PLAYER] + this.aliveCount[ENEMY];
   }
 
   /** Schedules an input. Inputs for the same tick apply in the order they were queued. */
@@ -301,26 +335,22 @@ export class HexSim {
     this.shots.length = 0;
     this.deaths.length = 0;
     this.rams.length = 0;
-    // Keep counting after the battle ends: every hex stays on the shared global tick.
-    if (this.phase === "over") {
-      this.tick++;
-      return;
-    }
+    this.departures.length = 0;
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
       const input = this.pending.shift()!;
       if (this.apply(input)) this.inputLog.push(input);
     }
 
-    if (this.phase === "approach" && this.tick >= this.enemyArrivalTick) {
-      this.enemyArrives();
-      this.phase = "battle";
-      this.battleStartTick = this.tick;
-    }
-
     this.grid.build(this.x, this.y, this.alive, this.count);
     for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
-    if (this.phase === "battle") this.checkEnd();
+
+    // Ships that reached their edge this tick leave (unless something destroyed them first).
+    for (let k = 0; k < this.exits.length; k += 2) {
+      const i = this.exits[k]!;
+      if (this.alive[i]) this.leave(i, this.exits[k + 1]!);
+    }
+    this.exits.length = 0;
 
     this.tick++;
   }
@@ -354,91 +384,145 @@ export class HexSim {
         if (this.mark[p] < 0) return false;
         this.mark[p] = -1;
         return true;
-      case "steer": {
-        const { dx, dy } = input;
-        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
-        const l = Math.sqrt(dx * dx + dy * dy);
-        const sx = l > 1e-9 ? dx / l : 0, sy = l > 1e-9 ? dy / l : 0;
-        if (sx === this.steerX[p] && sy === this.steerY[p]) return false;
-        this.steerX[p] = sx;
-        this.steerY[p] = sy;
-        return true;
-      }
+      case "steer":
+        return this.setSteer(p, input.dx, input.dy);
       default:
         return false;
     }
   }
 
+  /** Sets a player's flagship steering (see SteerInput). Returns whether it changed. */
+  setSteer(p: 0 | 1, dx: number, dy: number): boolean {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+    const l = Math.sqrt(dx * dx + dy * dy);
+    const sx = l > 1e-9 ? dx / l : 0, sy = l > 1e-9 ? dy / l : 0;
+    if (sx === this.steerX[p] && sy === this.steerY[p]) return false;
+    this.steerX[p] = sx;
+    this.steerY[p] = sy;
+    return true;
+  }
+
   /**
-   * The player's flagship at the centre and their fleet in a hexagonal formation around it,
-   * largest hulls innermost.
+   * Adds a new ship of a class at (x, y), moved inside the arena if it's outside, with a new
+   * global id. A flagship becomes its side's flagship. Returns its slot, or -1 if the hex is full.
    */
-  private placeFormation(fleet: Fleet): void {
-    const order = [...FLEET_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
-    const classes: number[] = [CLASS_INDEX.flagship];
-    for (const id of order) for (let k = 0; k < fleet[id]; k++) classes.push(CLASS_INDEX[id]);
-    const cells = spiral(classes.length, FORMATION_SPACING);
-    classes.forEach((c, k) => this.spawnShip(PLAYER, c, this.arena.cx + cells[k * 2]!, this.arena.cy + cells[k * 2 + 1]!));
-  }
-
-  /** The bot fleet flies in through an edge picked by the seed, in rows just inside it. */
-  private enemyArrives(): void {
-    const fleet = this.enemyFleet ?? randomFleet(this.rng, Math.max(MIN_ENEMY_POINTS, this.playerFleetCost()));
-    const classes: number[] = [];
-    for (const id of FLEET_CLASS_IDS) for (let k = 0; k < fleet[id]; k++) classes.push(CLASS_INDEX[id]);
-    // Shuffle, so the classes mix along the rows.
-    for (let k = classes.length - 1; k > 0; k--) {
-      const j = this.rng.int(k + 1);
-      [classes[k], classes[j]] = [classes[j]!, classes[k]!];
-    }
-    const edge = this.rng.int(6);
-    const spots = edgeEntry(this.rng, this.arena, edge, classes.length, FORMATION_SPACING);
-    classes.forEach((c, k) => this.spawnShip(ENEMY, c, spots[k * 2]!, spots[k * 2 + 1]!));
-  }
-
-  /** What the player's ships cost (the flagship is free). */
-  private playerFleetCost(): number {
-    let cost = 0;
-    for (let i = 0; i < this.count; i++) if (this.team[i] === PLAYER) cost += SHIP_CLASSES[SHIP_CLASS_IDS[this.cls[i]!]!].cost;
-    return cost;
-  }
-
-  /** Adds a ship of class c at (px, py). A flagship becomes its side's flagship. */
-  private spawnShip(team: number, c: number, px: number, py: number): void {
-    if (this.count >= MAX_SHIPS) return;
-    if (c === CLASS_INDEX.flagship) this.flagship[team as 0 | 1] = this.count;
-    this.addShip(team, c, px, py);
-  }
-
-  private readonly pointBuf = [0, 0];
-
-  private addShip(team: number, c: number, px: number, py: number): void {
-    const i = this.count++;
+  spawn(team: number, classId: ShipClassId, x: number, y: number): number {
+    const i = this.allocSlot();
+    if (i < 0) return -1;
+    const c = CLASS_INDEX[classId];
     const pt = this.pointBuf;
-    pt[0] = px;
-    pt[1] = py;
+    pt[0] = x;
+    pt[1] = y;
     confinePoint(this.arena, pt);
-    const x = pt[0]!, y = pt[1]!;
-    this.x[i] = x;
-    this.y[i] = y;
-    this.vx[i] = 0;
-    this.vy[i] = 0;
+    this.place(i, team, c, pt[0]!, pt[1]!);
     // Face the centre until the ship starts moving.
-    const dx = this.arena.cx - x;
-    const dy = this.arena.cy - y;
+    const dx = this.arena.cx - this.x[i]!, dy = this.arena.cy - this.y[i]!;
     const d = Math.sqrt(dx * dx + dy * dy);
     this.hx[i] = d > 1e-6 ? dx / d : 1;
     this.hy[i] = d > 1e-6 ? dy / d : 0;
     const s = CLASS_STATS[c]!;
     this.hp[i] = s.health;
     this.cooldown[i] = s.attack === LASER ? i % s.cooldown : 0; // stagger first shots
+    this.gid[i] = this.registry.issue(this.hexId, i);
+    if (c === CLASS_INDEX.flagship) this.flagship[team as 0 | 1] = i;
+    return i;
+  }
+
+  /**
+   * A ship that left a neighbouring hex comes in through the matching edge here: where it crossed,
+   * moving as it was, with its health, cooldown and global id. Returns its slot, or -1 if the hex
+   * is full (the ship is then lost, and its id released).
+   */
+  arrive(s: ShipState): number {
+    const i = this.allocSlot();
+    if (i < 0) {
+      this.registry.release(s.gid);
+      return -1;
+    }
+    // Neighbouring arenas tile the plane: the neighbour beyond edge k sits 2 apothems along its normal.
+    const [nx, ny] = EDGE_NORMALS[s.edge]!;
+    const off = this.arena.apothem * 2;
+    const pt = this.pointBuf;
+    pt[0] = s.x - nx * off;
+    pt[1] = s.y - ny * off;
+    confinePoint(this.arena, pt, CLASS_STATS[s.cls]!.radius + ARRIVAL_CLEARANCE);
+    this.place(i, s.team, s.cls, pt[0]!, pt[1]!);
+    this.vx[i] = s.vx;
+    this.vy[i] = s.vy;
+    this.hx[i] = s.hx;
+    this.hy[i] = s.hy;
+    this.hp[i] = s.hp;
+    this.cooldown[i] = s.cooldown;
+    this.gid[i] = s.gid;
+    this.registry.move(s.gid, this.hexId, i);
+    if (s.flagship) this.flagship[s.team as 0 | 1] = i;
+    return i;
+  }
+
+  /**
+   * Sends ship i to edge `edge` (it leaves the hex there), or with -1 cancels that. Returns whether
+   * anything changed. A flagship can't be sent: it's flown out.
+   */
+  sendToEdge(i: number, edge: number): boolean {
+    if (i < 0 || i >= this.count || !this.alive[i] || this.flagship[this.team[i] as 0 | 1] === i) return false;
+    if (!Number.isInteger(edge) || edge < -1 || edge > 5 || this.exitEdge[i] === edge) return false;
+    this.exitEdge[i] = edge;
+    return true;
+  }
+
+  private readonly pointBuf = [0, 0];
+
+  private allocSlot(): number {
+    if (this.free.length > 0) return this.free.pop()!;
+    return this.count < MAX_SHIPS ? this.count++ : -1;
+  }
+
+  /** Fills slot i with a living ship of class c at (x, y), at rest, with no target or orders. */
+  private place(i: number, team: number, c: number, x: number, y: number): void {
+    this.x[i] = x;
+    this.y[i] = y;
+    this.vx[i] = 0;
+    this.vy[i] = 0;
     this.target[i] = -1;
     this.retarget[i] = 0;
+    this.exitEdge[i] = -1;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
-    this.gid[i] = this.registry.issue(this.hexId, i);
     this.aliveCount[team as 0 | 1]++;
+  }
+
+  /** Takes ship i off the board and frees its slot (it died, or left). */
+  private vacate(i: number): void {
+    this.alive[i] = 0;
+    const team = this.team[i] as 0 | 1;
+    this.aliveCount[team]--;
+    if (this.flagship[team] === i) this.flagship[team] = -1;
+    const other = team === PLAYER ? ENEMY : PLAYER;
+    if (this.mark[other] === i) this.mark[other] = -1;
+    this.exitEdge[i] = -1;
+    this.free.push(i);
+  }
+
+  /** Ship i leaves the hex through `edge`: recorded in `departures` for the world to carry on. */
+  private leave(i: number, edge: number): void {
+    const team = this.team[i] as 0 | 1;
+    this.departures.push({
+      gid: this.gid[i]!,
+      team,
+      cls: this.cls[i]!,
+      x: this.x[i]!,
+      y: this.y[i]!,
+      vx: this.vx[i]!,
+      vy: this.vy[i]!,
+      hx: this.hx[i]!,
+      hy: this.hy[i]!,
+      hp: this.hp[i]!,
+      cooldown: this.cooldown[i]!,
+      edge,
+      flagship: this.flagship[team] === i,
+    });
+    this.vacate(i);
   }
 
   private updateShip(i: number): void {
@@ -447,7 +531,8 @@ export class HexSim {
 
     // Targeting: the enemy its player marked, whenever it's in sight. Otherwise keep the current
     // target while it's alive and in sight, and re-search for the nearest visible enemy every few
-    // ticks. A ship with nothing in sight also waits for its next search rather than searching every tick.
+    // ticks. A ship with nothing in sight also waits for its next search rather than searching
+    // every tick. (A target's slot may have been reused since: an ally there is no target.)
     const team = this.team[i] as 0 | 1;
     let t = this.target[i]!;
     const m = this.mark[team];
@@ -462,7 +547,7 @@ export class HexSim {
       this.target[i] = m;
     } else if (t >= 0) {
       const ex = x[t]! - x[i]!, ey = y[t]! - y[i]!;
-      lost = !this.alive[t] || ex * ex + ey * ey > DETECTION_RANGE_SQ;
+      lost = !this.alive[t] || this.team[t] === team || ex * ex + ey * ey > DETECTION_RANGE_SQ;
     }
     if (!marked && (lost || --this.retarget[i]! <= 0)) {
       t = this.nearestEnemy(i);
@@ -472,27 +557,28 @@ export class HexSim {
 
     if (this.cooldown[i]! > 0) this.cooldown[i]!--;
 
-    // A flagship is flown by its player: it goes where it's steered and fires at whatever it sees in range.
+    // A flagship is flown by its player: it goes where it's steered and fires at whatever it sees
+    // in range. A ship sent to an edge flies there, firing the same way.
     const piloted = this.flagship[team] === i;
+    const exit = this.exitEdge[i]!;
     let dvx = 0, dvy = 0;
     if (piloted) {
       dvx = this.steerX[team] * s.speed;
       dvy = this.steerY[team] * s.speed;
-      if (t >= 0 && s.attack === LASER && this.cooldown[i] === 0) {
-        let f = t;
-        let dx = x[f]! - x[i]!, dy = y[f]! - y[i]!;
-        if (marked && dx * dx + dy * dy > s.rangeSq) {
-          // The mark is in sight but out of range: shoot the nearest enemy meanwhile.
-          f = this.nearestEnemy(i);
-          dx = x[f]! - x[i]!;
-          dy = y[f]! - y[i]!;
-        }
-        if (dx * dx + dy * dy <= s.rangeSq) {
-          this.cooldown[i] = s.cooldown;
-          this.shots.push(i, f);
-          this.damage(f, s.damage);
-        }
-      }
+      this.fireInPassing(i, t, marked, s);
+    } else if (exit >= 0) {
+      const a = this.arena;
+      const [nx, ny] = EDGE_NORMALS[exit]!;
+      // Head for the nearest point of the edge, clear of its corners, and a little past it.
+      const mx = a.cx + nx * a.apothem, my = a.cy + ny * a.apothem;
+      const half = a.radius / 2 - s.radius - EXIT_CORNER_CLEARANCE;
+      const along = clamp((x[i]! - mx) * -ny + (y[i]! - my) * nx, -half, half);
+      const dx = mx - ny * along + nx * EXIT_OVERSHOOT - x[i]!;
+      const dy = my + nx * along + ny * EXIT_OVERSHOOT - y[i]!;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      dvx = d > 1e-9 ? (dx / d) * s.speed : nx * s.speed;
+      dvy = d > 1e-9 ? (dy / d) * s.speed : ny * s.speed;
+      this.fireInPassing(i, t, marked, s);
     } else {
       const act = this.decide(i, t, team);
       if (act === DO_ATTACK && t >= 0) {
@@ -545,7 +631,7 @@ export class HexSim {
           }
         }
       } else if (act === DO_ORBIT_WAYPOINT || act === DO_ORBIT_CENTER) {
-        // Head for the side's target point (or the map center) and circle it.
+        // Head for the side's waypoint (or the map center) and circle it.
         const way = act === DO_ORBIT_WAYPOINT && this.hasWaypoint[team];
         const gx = way ? this.waypointX[team] : this.arena.cx;
         const gy = way ? this.waypointY[team] : this.arena.cy;
@@ -595,7 +681,7 @@ export class HexSim {
       }
     }
 
-    // Steer velocity toward desired velocity, cap speed, move, stay in the arena.
+    // Steer velocity toward desired velocity, cap speed, move, stay in the arena (or leave it).
     let vx = this.vx[i]! + (dvx - this.vx[i]!) * s.steer;
     let vy = this.vy[i]! + (dvy - this.vy[i]!) * s.steer;
     const sp2 = vx * vx + vy * vy;
@@ -608,13 +694,36 @@ export class HexSim {
     y[i] = y[i]! + vy;
     this.vx[i] = vx;
     this.vy[i] = vy;
-    this.confine(i);
+    const crossed = this.confine(i, piloted);
+    if (crossed >= 0) this.exits.push(i, crossed);
     vx = this.vx[i]!;
     vy = this.vy[i]!;
     const sp = Math.sqrt(vx * vx + vy * vy);
     if (sp > 0.05) {
       this.hx[i] = vx / sp;
       this.hy[i] = vy / sp;
+    }
+  }
+
+  /**
+   * A laser ship that isn't attacking (the flagship, or a ship heading for an edge) fires at its
+   * target when it's in range. If the target is the mark but out of range, it shoots the nearest
+   * enemy meanwhile.
+   */
+  private fireInPassing(i: number, t: number, marked: boolean, s: ClassStats): void {
+    if (t < 0 || s.attack !== LASER || this.cooldown[i] !== 0) return;
+    const x = this.x, y = this.y;
+    let f = t;
+    let dx = x[f]! - x[i]!, dy = y[f]! - y[i]!;
+    if (marked && dx * dx + dy * dy > s.rangeSq) {
+      f = this.nearestEnemy(i);
+      dx = x[f]! - x[i]!;
+      dy = y[f]! - y[i]!;
+    }
+    if (dx * dx + dy * dy <= s.rangeSq) {
+      this.cooldown[i] = s.cooldown;
+      this.shots.push(i, f);
+      this.damage(f, s.damage);
     }
   }
 
@@ -628,26 +737,40 @@ export class HexSim {
     return DO_NOTHING;
   }
 
-  /** Keeps ship i in the arena: pushed back in across any edge it crossed, losing its speed into that edge. */
-  private confine(i: number): void {
+  /**
+   * Keeps ship i in the arena: pushed back in across any edge it crossed, losing its speed into
+   * that edge. Returns the edge it leaves through instead (the one it was sent to, or for the
+   * flagship one it's steered into), or -1.
+   */
+  private confine(i: number, piloted: boolean): number {
     const a = this.arena;
-    if (inArena(a, this.x[i]!, this.y[i]!)) return;
+    if (inArena(a, this.x[i]!, this.y[i]!)) return -1;
+    const team = this.team[i] as 0 | 1;
+    let crossed = -1;
     for (let pass = 0; pass < 2; pass++) {
       let any = false;
-      for (const [nx, ny] of EDGE_NORMALS) {
+      for (let k = 0; k < 6; k++) {
+        const [nx, ny] = EDGE_NORMALS[k]!;
         const d = (this.x[i]! - a.cx) * nx + (this.y[i]! - a.cy) * ny - a.apothem;
         if (d <= 0) continue;
         any = true;
+        if (
+          crossed < 0 &&
+          (this.exitEdge[i] === k || (piloted && this.steerX[team] * nx + this.steerY[team] * ny >= FLAGSHIP_EXIT_COS))
+        ) {
+          crossed = k;
+        }
         this.x[i]! -= nx * d;
         this.y[i]! -= ny * d;
         const vn = this.vx[i]! * nx + this.vy[i]! * ny;
-        if (vn > 0) {
+        if (vn > 0 && crossed !== k) {
           this.vx[i]! -= nx * vn;
           this.vy[i]! -= ny * vn;
         }
       }
-      if (!any) return;
+      if (!any) break;
     }
+    return crossed;
   }
 
   /**
@@ -707,21 +830,9 @@ export class HexSim {
 
   private kill(i: number): void {
     if (!this.alive[i]) return;
-    this.alive[i] = 0;
-    this.aliveCount[this.team[i] as 0 | 1]--;
-    this.deaths.push(i);
+    this.deaths.push(this.x[i]!, this.y[i]!, this.cls[i]!, this.team[i]!);
     this.registry.release(this.gid[i]!);
-    const team = this.team[i] as 0 | 1;
-    if (this.flagship[team] === i) this.flagship[team] = -1;
-    const other = team === PLAYER ? ENEMY : PLAYER;
-    if (this.mark[other] === i) this.mark[other] = -1;
-  }
-
-  private checkEnd(): void {
-    const [mine, theirs] = this.aliveCount;
-    if (mine > 0 && theirs > 0) return;
-    this.phase = "over";
-    this.winner = mine === 0 && theirs === 0 ? -1 : mine === 0 ? ENEMY : PLAYER;
+    this.vacate(i);
   }
 }
 
@@ -739,7 +850,7 @@ export function stateHash(b: HexSim): number {
   mix(b.x);
   mix(b.y);
   mix(b.hp);
-  for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
+  for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]! ^ (b.gid[i]! << 1) ^ ((b.exitEdge[i]! + 1) << 24), 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasWaypoint[p] ? 1 : 0), 0x01000193);
     const w = new Uint32Array(new Float64Array([b.waypointX[p], b.waypointY[p], b.steerX[p], b.steerY[p], b.mark[p]]).buffer);

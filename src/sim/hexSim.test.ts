@@ -1,127 +1,88 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
-import { EDGE_NORMALS, inArena } from "./arena";
+import { inArena, makeArena } from "./arena";
+import { botEntry, botFleet } from "./bots";
 import { defaultFleet, emptyFleet, fleetCost, POINT_CAP, type Fleet } from "./fleet";
-import { DETECTION_RANGE, ENEMY, ENEMY_ARRIVAL_TICKS, HexSim, PLAYER, stateHash, type HexSetup, type Input, type ShipPlacement } from "./hexSim";
+import { DETECTION_RANGE, ENEMY, fleetFormation, HexSim, PLAYER, stateHash, type HexSetup, type Input, type ShipPlacement, type ShipState } from "./hexSim";
 import { NO_HEX, ShipRegistry } from "./registry";
 import { Rng } from "./rng";
 import { SHIP_CLASS_IDS } from "./shipClasses";
 
-const setup = (over: Partial<HexSetup> = {}): HexSetup => ({ seed: 42, radius: 1500, playerFleet: defaultFleet(), ...over });
+const R = 1500;
 
+/** The player's fleet in formation at the centre, and a bot fleet worth as much flying in through an edge. */
+function battle(seed = 42, fleet: Fleet = defaultFleet(), radius = R): HexSetup {
+  const arena = makeArena(radius);
+  const rng = new Rng(seed);
+  const ships = [...fleetFormation(fleet, arena.cx, arena.cy), ...botEntry(rng, arena, botFleet(rng, fleetCost(fleet)))];
+  return { seed, radius, ships };
+}
+
+/** Runs a hex until the battle in it is over (one side gone), or `maxTicks`. */
 function run(s: HexSetup, inputs: Input[], maxTicks: number): HexSim {
   const b = new HexSim(s);
   for (const input of inputs) b.queue(input);
-  while (b.tick < maxTicks && b.phase !== "over") b.step();
+  while (b.tick < maxTicks && b.battle) b.step();
   return b;
 }
 
-/** Ships on each team, by class (not counting flagships). */
+/** Ships alive on a team, by class (not counting flagships). */
 function fleetOf(b: HexSim, team: number): Fleet {
   const f = emptyFleet();
   for (let i = 0; i < b.count; i++) {
     const id = SHIP_CLASS_IDS[b.cls[i]!]!;
-    if (b.team[i] === team && id !== "flagship") f[id]++;
+    if (b.alive[i] && b.team[i] === team && id !== "flagship") f[id]++;
   }
   return f;
 }
 
 describe("HexSim", () => {
-  /** Ships placed by hand, around the centre of a radius-1500 arena. */
-  const placed = (ships: ShipPlacement[], over: Partial<HexSetup> = {}) => new HexSim(setup({ ships, ...over }));
+  /** Ships placed by hand, in a radius-1500 arena (centre about (1299, 1500)). */
+  const placed = (ships: ShipPlacement[], over: Partial<HexSetup> = {}) => new HexSim({ seed: 1, radius: R, ships, ...over });
   const at = (team: number, classId: ShipPlacement["classId"], x: number, y: number): ShipPlacement => ({ team, classId, x, y });
 
   it("is deterministic: same setup and inputs give identical state", () => {
-    const a = run(setup(), [], 30 * 120);
-    const b = run(setup(), [], 30 * 120);
+    const a = run(battle(), [], 30 * 120);
+    const b = run(battle(), [], 30 * 120);
     expect(stateHash(a)).toBe(stateHash(b));
     expect(a.tick).toBe(b.tick);
-    expect(a.winner).toBe(b.winner);
   });
 
-  it("produces a different battle from a different seed", () => {
-    const a = run(setup({ seed: 1 }), [], 400);
-    const b = run(setup({ seed: 2 }), [], 400);
-    expect(stateHash(a)).not.toBe(stateHash(b));
+  it("fights until one side has no ships left, and keeps running after", () => {
+    const b = run(battle(), [], 30 * 300);
+    expect(b.battle).toBe(false);
+    expect(b.aliveCount.filter((n) => n > 0)).toHaveLength(1);
+    const t = b.tick;
+    b.step();
+    expect(b.tick).toBe(t + 1);
   });
 
-  it("finishes with a winner", () => {
-    const b = run(setup(), [], 30 * 300);
-    expect(b.phase).toBe("over");
-    expect([PLAYER, ENEMY, -1]).toContain(b.winner);
-  });
-
-  it("starts with the player's flagship at the centre and the fleet in formation around it, waiting for the enemy", () => {
-    const b = new HexSim(setup());
-    expect(b.phase).toBe("approach");
+  it("puts the flagship at the centre of its fleet's formation", () => {
+    const { cx, cy } = makeArena(R);
+    const b = placed(fleetFormation(defaultFleet(), cx, cy));
     expect(fleetOf(b, PLAYER)).toEqual(defaultFleet());
-    expect(b.aliveCount[ENEMY]).toBe(0);
-    const { cx, cy } = b.arena;
-    expect(b.flagship).toEqual([0, -1]); // the bot fleet has no flagship
+    expect(b.flagship).toEqual([0, -1]);
     expect(SHIP_CLASS_IDS[b.cls[0]!]).toBe("flagship");
     expect([b.x[0], b.y[0]]).toEqual([cx, cy]);
     for (let i = 0; i < b.count; i++) expect(Math.hypot(b.x[i]! - cx, b.y[i]! - cy)).toBeLessThan(250);
+    expect(placed(fleetFormation(emptyFleet(), cx, cy)).aliveCount).toEqual([1, 0]); // a flagship alone
   });
 
-  it("brings the enemy in through one edge when its arrival time comes", () => {
-    const b = new HexSim(setup());
-    while (b.tick < ENEMY_ARRIVAL_TICKS) b.step();
-    expect(b.phase).toBe("approach");
-    expect(b.aliveCount[ENEMY]).toBe(0);
-    b.step();
-    expect(b.phase).toBe("battle");
-    expect(b.battleStartTick).toBe(ENEMY_ARRIVAL_TICKS);
-    const { cx, cy, apothem } = b.arena;
-    // Every enemy ship is close to the arena's edge, and that edge is the same one for all of them.
-    const edges = new Set<number>();
-    for (let i = 0; i < b.count; i++) {
-      if (b.team[i] !== ENEMY) continue;
-      const dots = EDGE_NORMALS.map(([nx, ny]) => (b.x[i]! - cx) * nx + (b.y[i]! - cy) * ny);
-      const nearest = dots.indexOf(Math.max(...dots));
-      expect(dots[nearest]).toBeGreaterThan(apothem - 300);
-      edges.add(nearest);
-    }
-    expect(edges.size).toBe(1);
-  });
-
-  it("makes a random enemy fleet worth what the player's fleet is worth", () => {
-    const b = new HexSim(setup());
-    while (b.phase === "approach") b.step();
-    const cost = fleetCost(fleetOf(b, ENEMY));
-    expect(cost).toBeLessThanOrEqual(fleetCost(defaultFleet()));
-    expect(cost).toBeGreaterThan(fleetCost(defaultFleet()) - 2);
-  });
-
-  it("uses the enemy fleet it's given", () => {
-    const enemyFleet = { ...emptyFleet(), rammer: 2, fighter: 3 };
-    const b = new HexSim(setup({ enemyFleet, enemyArrivalTicks: 0 }));
-    b.step();
-    expect(fleetOf(b, ENEMY)).toEqual(enemyFleet);
+  it("has a battle exactly while both sides have ships", () => {
+    expect(placed([at(PLAYER, "fighter", 1300, 1500)]).battle).toBe(false);
+    expect(placed([at(PLAYER, "fighter", 1300, 1500), at(ENEMY, "fighter", 1350, 1500)]).battle).toBe(true);
   });
 
   it("keeps every ship inside the hexagon", () => {
-    const b = new HexSim(setup({ radius: 900 }));
-    while (b.tick < 30 * 60 && b.phase !== "over") {
+    const b = new HexSim(battle(42, defaultFleet(), 900));
+    while (b.tick < 30 * 60 && b.battle) {
       b.step();
       for (let i = 0; i < b.count; i++) if (b.alive[i]) expect(inArena(b.arena, b.x[i]!, b.y[i]!, -1e-6)).toBe(true);
     }
   });
 
-  it("sends the flagship in alone when the fleet is empty", () => {
-    const b = new HexSim(setup({ playerFleet: emptyFleet() }));
-    expect(b.aliveCount[PLAYER]).toBe(1);
-    expect(b.flagship[PLAYER]).toBe(0);
-  });
-
-  it("ends the battle as soon as a side has no ships", () => {
-    const b = new HexSim(setup({ ships: [at(ENEMY, "fighter", 1300, 1500)] }));
-    b.step();
-    expect(b.phase).toBe("over");
-    expect(b.winner).toBe(ENEMY);
-  });
-
   it("forgets a side's flagship once it's destroyed", () => {
-    const b = new HexSim(setup({ ships: [at(PLAYER, "flagship", 1300, 1500), at(ENEMY, "fighter", 1400, 1500)] }));
+    const b = placed([at(PLAYER, "flagship", 1300, 1500), at(ENEMY, "fighter", 1400, 1500)]);
     expect(b.flagship[PLAYER]).toBe(0);
     b.hp[0] = 1;
     while (b.alive[0] && b.tick < 300) b.step();
@@ -132,20 +93,12 @@ describe("HexSim", () => {
   it("runs the same when started later on the global clock, just shifted in time", () => {
     const shift = (inputs: Input[], by: number) => inputs.map((i) => ({ ...i, tick: i.tick + by }));
     const inputs: Input[] = [{ kind: "waypoint", tick: 40, player: PLAYER, x: 600, y: 600 }];
-    const a = run(setup(), inputs, 600);
-    const b = run(setup({ startTick: 5000 }), shift(inputs, 5000), 5600);
+    const a = run(battle(), inputs, 600);
+    const b = run({ ...battle(), startTick: 5000 }, shift(inputs, 5000), 5600);
     expect(b.tick).toBe(a.tick + 5000);
-    expect(b.battleStartTick).toBe(a.battleStartTick + 5000);
     expect(b.count).toBe(a.count);
     expect(Array.from(b.x.subarray(0, b.count))).toEqual(Array.from(a.x.subarray(0, a.count)));
     expect(Array.from(b.hp.subarray(0, b.count))).toEqual(Array.from(a.hp.subarray(0, a.count)));
-  });
-
-  it("places hand-placed ships and starts the battle at once", () => {
-    const b = placed([at(PLAYER, "fighter", 1300, 1500), at(ENEMY, "rammer", 1400, 1500), at(ENEMY, "rammer", 1400, 1530)]);
-    expect(b.phase).toBe("battle");
-    expect(b.count).toBe(3);
-    expect(b.aliveCount).toEqual([1, 2]);
   });
 
   it("finds the same nearest enemy as a brute-force search", () => {
@@ -198,7 +151,7 @@ describe("HexSim", () => {
     let hits = 0, firstHit = -1;
     let hpAfterHit = [0, 0];
     let veeredAway = false;
-    while (b.phase !== "over" && b.tick < 30 * 20) {
+    while (b.battle && b.tick < 30 * 20) {
       const before = [b.hp[0]!, b.hp[1]!];
       b.step();
       if (b.rams.length > 0) {
@@ -217,29 +170,38 @@ describe("HexSim", () => {
     expect(hpAfterHit[0]).toBeGreaterThanOrEqual(5); // the rammer takes its self-damage (and maybe a laser shot)
     expect(veeredAway).toBe(true);
     expect(hits).toBe(2); // two rams finish a 20-hp fighter
-    expect(b.winner).toBe(PLAYER);
-    expect(b.alive[0]).toBe(1);
+    expect([b.alive[0], b.alive[1]]).toEqual([1, 0]);
   });
 
   it("runs every ship class without errors and stays deterministic", () => {
     const fleet = { ...emptyFleet(), fighter: 15, rammer: 12 };
-    const a = run(setup({ playerFleet: fleet }), [], 30 * 200);
-    const b = run(setup({ playerFleet: fleet }), [], 30 * 200);
-    expect(a.phase).toBe("over");
+    const a = run(battle(3, fleet), [], 30 * 200);
+    const b = run(battle(3, fleet), [], 30 * 200);
+    expect(a.battle).toBe(false);
     expect(stateHash(a)).toBe(stateHash(b));
   });
 
+  it("reuses a freed slot, without the dead ship's enemies taking the newcomer for their target", () => {
+    const b = placed([at(PLAYER, "fighter", 1000, 1500), at(ENEMY, "fighter", 1100, 1500)]);
+    const deadGid = b.gid[1]!;
+    b.hp[1] = 1;
+    while (b.alive[1]) b.step();
+    expect(b.deaths.slice(2)).toEqual([SHIP_CLASS_IDS.indexOf("fighter"), ENEMY]); // x, y, class, team
+    expect(b.registry.hexOf(deadGid)).toBe(NO_HEX);
+    const slot = b.spawn(PLAYER, "fighter", 1100, 1500);
+    expect(slot).toBe(1);
+    expect(b.gid[1]).not.toBe(deadGid);
+    expect(b.count).toBe(2);
+    for (let t = 0; t < 30; t++) b.step();
+    expect(b.target[0]).toBe(-1); // an ally in the old slot is no target
+    expect(b.shots).toEqual([]);
+  });
+
   describe("movement", () => {
-    /**
-     * One player fighter, and one enemy fighter far off. Without `enemy`, that ship is taken off
-     * the board but still counted, so the battle runs on with the player alone.
-     */
-    function lone(x: number, y: number, enemy = false): HexSim {
-      const b = placed([at(PLAYER, "fighter", x, y), at(ENEMY, "fighter", enemy ? x + 300 : 1300, enemy ? y : 100)], { radius: 2400 });
-      if (!enemy) b.alive[1] = 0;
-      return b;
-    }
     const C = { x: 2400 * (Math.sqrt(3) / 2), y: 2400 };
+    /** One player fighter alone in a radius-2400 arena, or with an enemy fighter 300 to its right. */
+    const lone = (x: number, y: number, enemy = false) =>
+      placed([at(PLAYER, "fighter", x, y), ...(enemy ? [at(ENEMY, "fighter", x + 300, y)] : [])], { radius: 2400 });
 
     it("heads for the centre when it sees no enemy, then circles it", () => {
       const b = lone(C.x - 1400, C.y + 1500);
@@ -262,7 +224,7 @@ describe("HexSim", () => {
       expect(angles.size).toBe(8); // went all the way round
     });
 
-    it("follows the target point, and goes back to the centre when it's cleared", () => {
+    it("follows the waypoint, and goes back to the centre when it's cleared", () => {
       const b = lone(C.x - 1400, C.y + 1500);
       b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: C.x - 1300, y: C.y + 400 });
       for (let t = 0; t < 30 * 20; t++) b.step();
@@ -273,7 +235,7 @@ describe("HexSim", () => {
       expect(b.inputLog.map((i) => i.kind)).toEqual(["waypoint", "clearWaypoint"]);
     });
 
-    it("moves a target point set outside the arena onto its edge", () => {
+    it("moves a waypoint set outside the arena onto its edge", () => {
       const b = lone(C.x, C.y);
       b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: -500, y: C.y });
       b.step();
@@ -281,11 +243,74 @@ describe("HexSim", () => {
       expect(b.waypointY[PLAYER]).toBeCloseTo(C.y, 6);
     });
 
-    it("attacks an enemy it can see instead of going to the target", () => {
+    it("attacks an enemy it can see instead of going to the waypoint", () => {
       const b = lone(C.x, C.y - 1500, true);
       b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: C.x - 1500, y: C.y + 800 });
-      for (let t = 0; t < 30 * 20 && b.phase !== "over"; t++) b.step();
-      expect(b.phase).toBe("over"); // it went for the enemy in sight and settled it
+      for (let t = 0; t < 30 * 20 && b.battle; t++) b.step();
+      expect(b.battle).toBe(false); // it went for the enemy in sight and settled it
+    });
+  });
+
+  describe("leaving and entering", () => {
+    const { cx, cy, width } = makeArena(R);
+
+    it("sends a ship to an edge, where it leaves the hex", () => {
+      const b = placed([at(PLAYER, "fighter", cx, cy), at(PLAYER, "fighter", cx - 100, cy)]);
+      const gid = b.gid[0]!;
+      expect(b.sendToEdge(0, 0)).toBe(true);
+      expect(b.sendToEdge(0, 0)).toBe(false); // already on its way
+      let left: ShipState | undefined;
+      for (let t = 0; t < 30 * 20 && !left; t++) {
+        b.step();
+        left = b.departures[0];
+      }
+      expect(left).toMatchObject({ gid, team: PLAYER, edge: 0, flagship: false });
+      expect(left!.x).toBeCloseTo(width, 6); // on the right-hand edge
+      expect(left!.vx).toBeGreaterThan(3); // still moving out
+      expect(b.alive[0]).toBe(0);
+      expect(b.aliveCount[PLAYER]).toBe(1);
+      expect(b.registry.hexOf(gid)).toBe(b.hexId); // the world moves it on
+    });
+
+    it("won't send a flagship, a missing ship or a bad edge", () => {
+      const b = placed([at(PLAYER, "flagship", cx, cy), at(PLAYER, "fighter", cx - 100, cy)]);
+      expect(b.sendToEdge(0, 0)).toBe(false);
+      expect(b.sendToEdge(5, 0)).toBe(false);
+      expect(b.sendToEdge(1, 6)).toBe(false);
+      expect(b.sendToEdge(1, 3)).toBe(true);
+      expect(b.sendToEdge(1, -1)).toBe(true); // cancelled
+    });
+
+    it("lets the flagship out through an edge it's steered into, not one it skims along", () => {
+      const steered = (dx: number, dy: number) => {
+        const b = placed([at(PLAYER, "flagship", width - 5, cy)]);
+        b.setSteer(PLAYER, dx, dy);
+        for (let t = 0; t < 60 && b.departures.length === 0; t++) b.step();
+        return b;
+      };
+      const out = steered(1, 0.2);
+      expect(out.departures).toMatchObject([{ edge: 0, flagship: true }]);
+      expect(out.flagship[PLAYER]).toBe(-1);
+      const skim = steered(0.1, 1);
+      expect(skim.departures).toEqual([]);
+      expect(skim.x[0]).toBeCloseTo(width, 6); // sliding down the edge
+    });
+
+    it("takes a ship in through the matching edge, where it crossed, moving as it was", () => {
+      const reg = new ShipRegistry();
+      const a = new HexSim({ seed: 1, radius: R, ships: [at(PLAYER, "flagship", width - 2, cy + 100)] }, reg, 0);
+      const b = new HexSim({ seed: 2, radius: R }, reg, 1);
+      a.setSteer(PLAYER, 1, 0);
+      a.vx[0] = 4;
+      a.step();
+      const left = a.departures[0]!;
+      const slot = b.arrive(left);
+      expect(slot).toBe(0);
+      expect(b.x[0]).toBeCloseTo(15 + 2, 6); // just inside the left-hand edge: its hull radius plus a little
+      expect(b.y[0]).toBe(left.y);
+      expect([b.vx[0], b.hp[0], b.gid[0]]).toEqual([left.vx, left.hp, left.gid]);
+      expect(b.flagship[PLAYER]).toBe(0);
+      expect([reg.hexOf(left.gid), reg.slotOf(left.gid)]).toEqual([1, 0]);
     });
   });
 
@@ -293,18 +318,18 @@ describe("HexSim", () => {
     const steer = (b: HexSim, dx: number, dy: number) => b.queue({ kind: "steer", tick: b.tick, player: PLAYER, dx, dy });
     const speed = (b: HexSim, i: number) => Math.hypot(b.vx[i]!, b.vy[i]!);
     const TOP = 120 / 30; // flagship top speed, per tick
+    const { cx, cy } = makeArena(R);
+    const formation = (fleet = defaultFleet()) => placed(fleetFormation(fleet, cx, cy));
 
     it("holds still until it's steered, while the fleet circles", () => {
-      const b = new HexSim(setup());
-      const { cx, cy } = b.arena;
-      for (let t = 0; t < ENEMY_ARRIVAL_TICKS - 1; t++) b.step();
+      const b = formation();
+      for (let t = 0; t < 89; t++) b.step();
       expect([b.x[0], b.y[0]]).toEqual([cx, cy]);
       expect(speed(b, 1)).toBeGreaterThan(1);
     });
 
     it("heads the way it's steered, turning smoothly, then slows to a stop", () => {
-      const b = new HexSim(setup({ playerFleet: emptyFleet() }));
-      const { cx, cy } = b.arena;
+      const b = formation(emptyFleet());
       steer(b, 1000, 0);
       b.step();
       expect(speed(b, 0)).toBeLessThan(TOP / 2); // it speeds up, not instantly
@@ -327,7 +352,7 @@ describe("HexSim", () => {
     });
 
     it("logs only steering that changes something", () => {
-      const b = new HexSim(setup({ playerFleet: emptyFleet() }));
+      const b = formation(emptyFleet());
       steer(b, 0, 0); // already holding still
       steer(b, 3, 4);
       steer(b, 30, 40); // same direction
@@ -338,8 +363,8 @@ describe("HexSim", () => {
     });
 
     it("only steers the flagship", () => {
-      const a = new HexSim(setup());
-      const b = new HexSim(setup());
+      const a = formation();
+      const b = formation();
       steer(b, 1, 0);
       for (let t = 0; t < 30; t++) {
         a.step();
@@ -354,9 +379,8 @@ describe("HexSim", () => {
     it("fires at an enemy in range while it flies", () => {
       const b = placed([at(PLAYER, "flagship", 1000, 1500), at(ENEMY, "fighter", 1200, 1500)]);
       steer(b, 0, 1);
-      for (let t = 0; t < 90 && b.phase !== "over"; t++) b.step();
-      expect(b.phase).toBe("over");
-      expect(b.winner).toBe(PLAYER);
+      for (let t = 0; t < 90 && b.battle; t++) b.step();
+      expect([b.alive[0], b.alive[1]]).toEqual([1, 0]);
       expect(b.x[0]).toBe(1000); // it kept its own course
     });
   });
@@ -446,9 +470,9 @@ describe("HexSim", () => {
       { kind: "mark", tick: 120, player: PLAYER, gid: 45 },
       { kind: "steer", tick: 150, player: PLAYER, dx: 0, dy: 0 },
     ];
-    const a = run(setup(), inputs, 3000);
+    const a = run(battle(), inputs, 3000);
     expect(a.inputLog.length).toBe(4);
-    const b = run(setup(), a.inputLog, 3000);
+    const b = run(battle(), a.inputLog, 3000);
     expect(stateHash(b)).toBe(stateHash(a));
     expect(b.tick).toBe(a.tick);
   });
@@ -467,8 +491,8 @@ describe("HexSim", () => {
     }
 
     it("gives every ship its own id, which the registry resolves to its slot", () => {
-      const b = new HexSim(setup(), new ShipRegistry(), 3);
-      while (b.tick < 30 * 60 && b.phase !== "over") {
+      const b = new HexSim(battle(), new ShipRegistry(), 3);
+      while (b.tick < 30 * 60 && b.battle) {
         b.step();
         if (b.tick % 20 === 0) expectRegistryMatches(b);
       }
@@ -477,13 +501,13 @@ describe("HexSim", () => {
     });
 
     it("hands out the same ids on replay", () => {
-      const a = run(setup(), [], 600);
-      const b = run(setup(), a.inputLog, 600);
+      const a = run(battle(), [], 600);
+      const b = run(battle(), a.inputLog, 600);
       expect(Array.from(b.gid.subarray(0, b.count))).toEqual(Array.from(a.gid.subarray(0, a.count)));
     });
   });
 
-  it("generates valid random enemy fleets", () => {
+  it("generates valid random fleets", () => {
     const rng = new Rng(9);
     for (let k = 0; k < 50; k++) {
       const cost = fleetCost(randomFleet(rng));

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { HexSim, PLAYER, stateHash, type HexSetup, type Input } from "./hexSim";
-import { World } from "./world";
-import { defaultFleet, emptyFleet, type Fleet } from "./fleet";
+import { makeArena } from "./arena";
+import { botEntry, botFleet } from "./bots";
+import { defaultFleet, emptyFleet, fleetCost, type Fleet } from "./fleet";
+import { PLAYER, stateHash, type HexSim } from "./hexSim";
+import { coordKey } from "./map";
+import { Rng } from "./rng";
+import { HOME, World, type ScheduledInput, type WorldSetup } from "./world";
 
 /**
  * Golden replays: fixed scenarios whose end state is recorded here. Refactors that must not
@@ -11,39 +15,54 @@ import { defaultFleet, emptyFleet, type Fleet } from "./fleet";
 
 interface Scenario {
   name: string;
-  setup: HexSetup;
-  inputs: Input[];
+  setup: WorldSetup;
+  inputs: ScheduledInput[];
+  /** Run until the battle at home is over (one side gone), or for exactly MAX_TICKS. */
+  untilBattleEnds: boolean;
 }
 
 const MAX_TICKS = 30 * 240;
+const RADIUS = 1600;
+
+const steer = (tick: number, dx: number, dy: number): ScheduledInput => ({ to: "world", kind: "steer", tick, player: PLAYER, dx, dy });
 
 /**
- * The fleet starts in formation and fights the seeded bot fleet; the player sets, moves and clears
- * a waypoint, marks an enemy ship (global id 50, one of the bot's) and later clears the mark (if
- * it's still alive), and flies the flagship one way, then another, then stops it.
+ * A bot fleet worth as much as the player's flies in at home (bots aren't in play, but their
+ * code sets up the fight). The player sets, moves and clears a waypoint, marks an enemy ship
+ * (global id 50, one of the bot's) and later clears the mark (if it's still alive), and flies
+ * the flagship one way, then another, then stops it.
  */
-function scenario(name: string, seed: number, fleet: Fleet): Scenario {
-  const inputs: Input[] = [
-    { kind: "waypoint", tick: 20, player: PLAYER, x: 600, y: 900 },
-    { kind: "waypoint", tick: 200, player: PLAYER, x: 2000, y: 2500 },
-    { kind: "clearWaypoint", tick: 360, player: PLAYER },
-    { kind: "mark", tick: 120, player: PLAYER, gid: 50 },
-    { kind: "clearMark", tick: 300, player: PLAYER },
-    { kind: "steer", tick: 10, player: PLAYER, dx: 1000, dy: 0 },
-    { kind: "steer", tick: 100, player: PLAYER, dx: -707, dy: 707 },
-    { kind: "steer", tick: 190, player: PLAYER, dx: 0, dy: 0 },
+function battle(name: string, seed: number, fleet: Fleet): Scenario {
+  const rng = new Rng(seed);
+  const ships = botEntry(rng, makeArena(RADIUS), botFleet(rng, fleetCost(fleet)));
+  const inputs: ScheduledInput[] = [
+    { to: HOME, kind: "waypoint", tick: 20, player: PLAYER, x: 600, y: 900 },
+    { to: HOME, kind: "waypoint", tick: 200, player: PLAYER, x: 2000, y: 2500 },
+    { to: HOME, kind: "clearWaypoint", tick: 360, player: PLAYER },
+    { to: HOME, kind: "mark", tick: 120, player: PLAYER, gid: 50 },
+    { to: HOME, kind: "clearMark", tick: 300, player: PLAYER },
+    steer(10, 1000, 0),
+    steer(100, -707, 707),
+    steer(190, 0, 0),
   ];
-  return { name, setup: { seed, radius: 1600, playerFleet: fleet }, inputs };
+  return { name, setup: { seed, radius: RADIUS, playerFleet: fleet, ships: [{ at: HOME, ships }] }, inputs, untilBattleEnds: true };
+}
+
+/** No enemies: the flagship flies east into the next hex, north-west into another, then back home. */
+function voyage(name: string, seed: number, fleet: Fleet): Scenario {
+  const inputs = [steer(0, 1, 0), steer(450, -1, -1.7), steer(900, -1, 1), steer(1300, 1, 0), steer(1500, 0, 0)];
+  return { name, setup: { seed, radius: 1000, playerFleet: fleet }, inputs, untilBattleEnds: false };
 }
 
 const allClasses: Fleet = { ...emptyFleet(), fighter: 15, rammer: 12 };
 
 const SCENARIOS: Scenario[] = [
-  scenario("default fleet, seed 1", 1, defaultFleet()),
-  scenario("default fleet, seed 7", 7, defaultFleet()),
-  scenario("default fleet, seed 42", 42, defaultFleet()),
-  scenario("fighters and rammers, seed 3", 3, allClasses),
-  scenario("fighters and rammers, seed 99", 99, allClasses),
+  battle("default fleet, seed 1", 1, defaultFleet()),
+  battle("default fleet, seed 7", 7, defaultFleet()),
+  battle("default fleet, seed 42", 42, defaultFleet()),
+  battle("fighters and rammers, seed 3", 3, allClasses),
+  battle("fighters and rammers, seed 99", 99, allClasses),
+  voyage("voyage, seed 11", 11, defaultFleet()),
 ];
 
 /** stateHash plus velocity and heading, for a stricter check. */
@@ -56,36 +75,48 @@ function fullHash(b: HexSim): number {
   return h >>> 0;
 }
 
-const HOME = { q: 0, r: 0 };
-
-/** Plays a scenario through the world sim, with its one hex at the origin. */
-function play(setup: HexSetup, inputs: Input[]) {
-  const world = new World({ hexes: [{ at: HOME, setup }] });
-  for (const input of inputs) world.queue({ ...input, to: HOME });
-  const b = world.hexes[0]!;
-  while (world.tick < MAX_TICKS && b.phase !== "over") world.step();
+function play(s: Scenario, inputs: ScheduledInput[]) {
+  const world = new World(s.setup);
+  for (const input of inputs) world.queue(input);
+  const visited = new Set<string>();
+  while (world.tick < MAX_TICKS && (!s.untilBattleEnds || world.hexAt(HOME)?.battle)) {
+    world.step();
+    for (const at of world.coords) visited.add(coordKey(at));
+  }
+  let hash = 0x811c9dc5;
+  for (const h of world.hexes) hash = Math.imul(hash ^ fullHash(h), 0x01000193);
   const kinds = new Set(world.inputLog.map((i) => i.kind));
-  const result = { hash: fullHash(b), tick: b.tick, winner: b.winner, battleStart: b.battleStartTick, applied: world.inputLog.length, kinds: [...kinds].sort().join(",") };
+  const result = {
+    hash: hash >>> 0,
+    tick: world.tick,
+    hexes: world.coords.map(coordKey).join(" "),
+    visited: [...visited].join(" "),
+    alive: world.hexes.map((h) => h.aliveCount.join("/")).join(" "),
+    applied: world.inputLog.length,
+    kinds: [...kinds].sort().join(","),
+  };
   return { result, log: world.inputLog };
 }
 
 const ALL = "clearMark,clearWaypoint,mark,steer,waypoint";
 const NO_CLEAR = "clearWaypoint,mark,steer,waypoint"; // the marked ship was destroyed before the clear
+const HOME_ONLY = { hexes: "0,0", visited: "0,0" };
 const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
-  "default fleet, seed 1": { hash: 4170553258, tick: 488, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
-  "default fleet, seed 7": { hash: 2607766344, tick: 523, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
-  "default fleet, seed 42": { hash: 607698090, tick: 965, winner: 0, battleStart: 90, applied: 7, kinds: NO_CLEAR },
-  "fighters and rammers, seed 3": { hash: 2341160635, tick: 740, winner: 1, battleStart: 90, applied: 7, kinds: NO_CLEAR },
-  "fighters and rammers, seed 99": { hash: 2548887694, tick: 571, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
+  "default fleet, seed 1": { hash: 538348477, tick: 684, ...HOME_ONLY, alive: "0/13", applied: 7, kinds: NO_CLEAR },
+  "default fleet, seed 7": { hash: 2939275277, tick: 502, ...HOME_ONLY, alive: "20/0", applied: 7, kinds: NO_CLEAR },
+  "default fleet, seed 42": { hash: 1212921262, tick: 696, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
+  "fighters and rammers, seed 3": { hash: 2649090336, tick: 672, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
+  "fighters and rammers, seed 99": { hash: 3286588533, tick: 535, ...HOME_ONLY, alive: "11/0", applied: 8, kinds: ALL },
+  "voyage, seed 11": { hash: 837855774, tick: 7200, hexes: "0,0", visited: "0,0 1,0 1,-1", alive: "41/0", applied: 5, kinds: "steer" },
 };
 
 describe("golden replays", () => {
   for (const s of SCENARIOS) {
     it(s.name, () => {
-      const { result, log } = play(s.setup, s.inputs);
+      const { result, log } = play(s, s.inputs);
       expect(result).toEqual(GOLDEN[s.name]);
       // The world's input log replays it exactly.
-      expect(play(s.setup, log).result).toEqual(result);
+      expect(play(s, log).result).toEqual(result);
     });
   }
 });

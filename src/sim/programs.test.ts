@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { ENEMY, HexSim, PLAYER, type ShipPlacement } from "./hexSim";
-import { defaultFleet } from "./fleet";
 import { ACTIONS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, MAX_RULES, parseProgram, parsePrograms, type Programs } from "./programs";
 
 describe("programs", () => {
@@ -26,7 +25,7 @@ describe("programs", () => {
     const at = (team: number, classId: ShipPlacement["classId"], x: number, y: number): ShipPlacement => ({ team, classId, x, y });
     /** A player fighter with an enemy fighter in sight, 300 units off. */
     const duel = (programs: Programs) =>
-      new HexSim({ seed: 1, radius: 1500, playerFleet: defaultFleet(), programs, ships: [at(PLAYER, "fighter", C.x, C.y), at(ENEMY, "fighter", C.x + 300, C.y)] });
+      new HexSim({ seed: 1, radius: 1500, programs, ships: [at(PLAYER, "fighter", C.x, C.y), at(ENEMY, "fighter", C.x + 300, C.y)] });
 
     it("runs the default program when none is given", () => {
       const a = duel({});

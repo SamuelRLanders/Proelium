@@ -1,79 +1,119 @@
 import { describe, expect, it } from "vitest";
 import { defaultFleet, emptyFleet } from "./fleet";
-import { ENEMY, PLAYER, stateHash, type HexSetup } from "./hexSim";
-import { World, type HexInput, type WorldSetup } from "./world";
+import { ENEMY, PLAYER, stateHash } from "./hexSim";
+import type { HexCoord } from "./map";
+import { HOME, World, type HexInput, type ScheduledInput, type WorldSetup } from "./world";
 
-const A = { q: 0, r: 0 };
-const B = { q: 1, r: -1 };
+const EAST = { q: 1, r: 0 };
+const FAR = { q: 3, r: -2 };
 
-const hexSetup = (seed: number, playerFleet = defaultFleet()): HexSetup => ({ seed, radius: 1500, playerFleet });
-const twoHexes = (): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2) }] });
+/** Small arenas, so the flagship crosses one in a few seconds. */
+const setup = (over: Partial<WorldSetup> = {}): WorldSetup => ({ seed: 5, radius: 600, playerFleet: defaultFleet(), ...over });
+/** The player's fleet at home, and a lone enemy fighter in a far hex. */
+const withFar = () => setup({ ships: [{ at: FAR, ships: [{ team: ENEMY, classId: "fighter", x: 500, y: 600 }] }] });
 
-/** A target point for hex `to`. */
-const target = (to: { q: number; r: number }, tick: number, x: number, y: number): HexInput => ({ to, kind: "waypoint", tick, player: PLAYER, x, y });
+const waypoint = (to: HexCoord, tick: number, x: number, y: number): HexInput => ({ to, kind: "waypoint", tick, player: PLAYER, x, y });
+const steer = (tick: number, dx: number, dy: number): ScheduledInput => ({ to: "world", kind: "steer", tick, player: PLAYER, dx, dy });
 
-function run(setup: WorldSetup, inputs: HexInput[], ticks: number): World {
-  const w = new World(setup);
+function run(s: WorldSetup, inputs: ScheduledInput[], ticks: number): World {
+  const w = new World(s);
   for (const input of inputs) w.queue(input);
   for (let t = 0; t < ticks; t++) w.step();
   return w;
 }
 
+/** Steps until the flagship is in hex `at` (or gives up after `maxTicks`). */
+function flyTo(w: World, at: HexCoord, maxTicks = 600): void {
+  for (let t = 0; t < maxTicks && !((w.hexAt(at)?.flagship[PLAYER] ?? -1) >= 0); t++) w.step();
+}
+
 describe("World", () => {
-  it("routes each input to the hex it's addressed to", () => {
-    const w = run(twoHexes(), [target(A, 0, 100, 900), target(B, 1, 1200, 700)], 5);
-    const a = w.hexes[0]!, b = w.hexes[1]!;
-    expect(w.hexAt(A)).toBe(a);
-    expect(w.hexAt(B)).toBe(b);
-    expect([a.waypointX[PLAYER], a.waypointY[PLAYER]]).toEqual([100, 900]);
-    expect([b.waypointX[PLAYER], b.waypointY[PLAYER]]).toEqual([1200, 700]);
+  it("starts with the player's fleet in formation around the flagship at home", () => {
+    const w = new World(setup());
+    expect(w.coords).toEqual([HOME]);
+    const home = w.hexAt(HOME)!;
+    expect(home.flagship[PLAYER]).toBe(0);
+    expect(home.aliveCount).toEqual([41, 0]);
+    expect(w.flagshipHex()).toBe(home);
+  });
+
+  it("places extra ships in other hexes, and routes each input to the hex it's addressed to", () => {
+    const w = run(withFar(), [waypoint(HOME, 0, 100, 900), waypoint(FAR, 1, 300, 700)], 5);
+    expect(w.coords).toEqual([HOME, FAR]);
+    const home = w.hexAt(HOME)!, far = w.hexAt(FAR)!;
+    expect([home.waypointX[PLAYER], home.waypointY[PLAYER]]).toEqual([100, 900]);
+    expect([far.waypointX[PLAYER], far.waypointY[PLAYER]]).toEqual([300, 700]);
     expect(w.inputLog).toHaveLength(2);
+    for (const h of w.hexes) expect(h.tick).toBe(5);
   });
 
   it("drops inputs for a hex that isn't simulated", () => {
-    const w = run(twoHexes(), [target({ q: 5, r: 5 }, 0, 100, 100)], 5);
-    expect(w.hexes.every((h) => !h.hasWaypoint[PLAYER])).toBe(true);
+    const w = run(setup(), [waypoint({ q: 5, r: 5 }, 0, 100, 100)], 5);
     expect(w.inputLog).toHaveLength(0);
   });
 
-  it("keeps every hex on the global tick, even after its battle ends", () => {
-    // In B only an enemy ship is left: that battle is over at once.
-    const over: HexSetup = { seed: 3, radius: 500, playerFleet: emptyFleet(), ships: [{ team: ENEMY, classId: "fighter", x: 400, y: 500 }] };
-    const w = run({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: over }] }, [], 200);
-    expect(w.tick).toBe(200);
-    for (const h of w.hexes) expect(h.tick).toBe(200);
-    expect(w.hexes[1]!.phase).toBe("over");
+  it("carries the flagship into the neighbouring hex it flies into, with its steering", () => {
+    const w = run(setup(), [steer(0, 1, 0)], 0);
+    flyTo(w, EAST);
+    const east = w.hexAt(EAST)!, home = w.hexAt(HOME)!;
+    expect(east.flagship[PLAYER]).toBeGreaterThanOrEqual(0);
+    expect(home.flagship[PLAYER]).toBe(-1);
+    expect(home.aliveCount[PLAYER]).toBe(40); // the fleet stays behind
+    expect(w.flagshipHex()).toBe(east);
+    expect([east.steerX[PLAYER], east.steerY[PLAYER]]).toEqual([1, 0]);
+    // It came in on the left-hand edge, and keeps going.
+    const f = east.flagship[PLAYER];
+    expect(east.x[f]).toBeLessThan(40);
+    expect(east.vx[f]).toBeGreaterThan(3);
+    expect(east.tick).toBe(w.tick);
+    expect([w.registry.hexOf(east.gid[f]!), w.registry.slotOf(east.gid[f]!)]).toEqual([east.hexId, f]);
+  });
+
+  it("stops simulating a hex once it's empty, and starts it afresh when ships come back", () => {
+    const w = run(setup({ playerFleet: emptyFleet() }), [steer(0, 1, 0)], 0);
+    flyTo(w, EAST);
+    expect(w.coords).toEqual([EAST]); // home was left empty
+    w.queue(steer(w.tick, -1, 0));
+    flyTo(w, HOME);
+    expect(w.coords).toEqual([HOME]);
+    expect(w.hexAt(HOME)!.hexId).toBe(2); // a new arena, with a new id
   });
 
   it("gives ships in different hexes different global ids", () => {
-    const w = run(twoHexes(), [], 200);
+    const w = run(withFar(), [], 50);
     const ids = w.hexes.flatMap((h) => Array.from(h.gid.subarray(0, h.count)));
     expect(new Set(ids).size).toBe(ids.length);
-    w.hexes.forEach((h, hexId) => {
-      expect(h.hexId).toBe(hexId);
+    for (const h of w.hexes) {
       for (let i = 0; i < h.count; i++) {
-        if (h.alive[i]) expect([w.registry.hexOf(h.gid[i]!), w.registry.slotOf(h.gid[i]!)]).toEqual([hexId, i]);
+        if (h.alive[i]) expect([w.registry.hexOf(h.gid[i]!), w.registry.slotOf(h.gid[i]!)]).toEqual([h.hexId, i]);
       }
-    });
+    }
+  });
+
+  it("logs only steering that changes something", () => {
+    const w = run(setup(), [steer(0, 0, 0), steer(0, 2, 0), steer(1, 5, 0), steer(2, 0, NaN)], 5);
+    expect(w.inputLog).toEqual([steer(0, 2, 0)]);
+    expect(w.steer[PLAYER]).toEqual([1, 0]);
   });
 
   it("replays exactly from the setup and its input log", () => {
-    const inputs: HexInput[] = [
-      target(A, 10, 300, 1500),
-      target(B, 30, 2000, 1500),
-      { to: B, kind: "clearWaypoint", tick: 200, player: PLAYER },
-      { to: A, kind: "clearWaypoint", tick: 5, player: PLAYER }, // ignored: no target yet
+    const inputs: ScheduledInput[] = [
+      steer(0, 1, 0),
+      waypoint(HOME, 10, 300, 500),
+      steer(200, 0.5, -1),
+      { to: FAR, kind: "clearWaypoint", tick: 5, player: PLAYER }, // ignored: no waypoint there
+      steer(400, -1, 0),
     ];
-    const a = run(twoHexes(), inputs, 600);
-    const b = run(twoHexes(), a.inputLog as HexInput[], 600);
-    expect(a.inputLog.map((i) => i.kind)).toEqual(["waypoint", "waypoint", "clearWaypoint"]);
+    const a = run(withFar(), inputs, 700);
+    const b = run(withFar(), a.inputLog, 700);
+    expect(a.inputLog.map((i) => i.kind)).toEqual(["steer", "waypoint", "steer", "steer"]);
+    expect(a.coords.length).toBeGreaterThan(2); // the flagship went somewhere
+    expect(b.coords).toEqual(a.coords);
     expect(b.hexes.map(stateHash)).toEqual(a.hexes.map(stateHash));
   });
 
-  it("rejects inputs for past ticks and duplicate hexes", () => {
-    const w = run(twoHexes(), [], 3);
-    expect(() => w.queue(target(A, 2, 0, 0))).toThrow();
-    const dup = { seed: 1, radius: 100, playerFleet: emptyFleet() };
-    expect(() => new World({ hexes: [{ at: A, setup: dup }, { at: { ...A }, setup: dup }] })).toThrow();
+  it("rejects inputs for past ticks", () => {
+    const w = run(setup(), [], 3);
+    expect(() => w.queue(waypoint(HOME, 2, 0, 0))).toThrow();
   });
 });

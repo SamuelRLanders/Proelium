@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
-import { ENEMY, PLAYER, type Phase } from "../sim/hexSim";
+import { ENEMY, PLAYER } from "../sim/hexSim";
 import type { WorldSetup } from "../sim/world";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
@@ -17,28 +17,20 @@ type Props = {
 const SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
 const DEFAULT_SPEED = SPEEDS.indexOf(1);
 
-/** Each "Play again" remounts a fresh battle. The playback speed carries over. */
+/** A new game on the hex map, flying the flagship. The playback speed is kept across games. */
 export function BattleScreen({ fleet, onHome }: Props) {
-  const [round, setRound] = useState(0);
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
-  return (
-    <BattleView
-      key={round}
-      fleet={fleet}
-      onHome={onHome}
-      onRestart={() => setRound((r) => r + 1)}
-      speed={speed}
-      onSpeed={setSpeed}
-    />
-  );
+  return <BattleView fleet={fleet} onHome={onHome} speed={speed} onSpeed={setSpeed} />;
 }
 
 /** Low-frequency HUD state. React only re-renders when this changes, never per sim frame. */
 interface Hud {
-  phase: Phase;
-  winner: number;
-  /** Whole seconds the battle lasted (only filled in once it's over). */
-  elapsed: number;
+  /** The shown hex, as "q, r". */
+  hex: string;
+  /** Both sides have ships in the shown hex. */
+  battle: boolean;
+  /** The first few seconds: show how to fly. */
+  early: boolean;
   alive: [number, number];
   hasWaypoint: boolean;
   hasMark: boolean;
@@ -77,14 +69,12 @@ const PAN_KEYS: Record<string, string> = {
   d: "right", arrowright: "right",
 };
 
-/** A world of one hex at the origin, where the battle happens. */
+/** How long the how-to-fly hint shows, in ticks. */
+const HINT_TICKS = 10 * TICK_RATE;
+
+/** A new world: the player's fleet in its home hex, on an endless map from a random seed. */
 function makeSetup(fleet: Fleet): WorldSetup {
-  const setup = {
-    seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
-    radius: ARENA_RADIUS,
-    playerFleet: fleet,
-  };
-  return { hexes: [{ at: { q: 0, r: 0 }, setup }] };
+  return { seed: crypto.getRandomValues(new Uint32Array(1))[0]!, radius: ARENA_RADIUS, playerFleet: fleet };
 }
 
 /**
@@ -98,11 +88,10 @@ interface Intents {
 }
 
 function toHud(frame: Frame, intents: Intents): Hud {
-  const over = frame.phase === "over";
   return {
-    phase: frame.phase,
-    winner: frame.winner,
-    elapsed: over && frame.battleStartTick >= 0 ? Math.floor((frame.tick - frame.battleStartTick) / TICK_RATE) : 0,
+    hex: `${frame.hex.q}, ${frame.hex.r}`,
+    battle: frame.battle,
+    early: frame.tick < HINT_TICKS,
     alive: frame.aliveCount,
     hasWaypoint: intents.waypoint ? intents.waypoint.value !== null : frame.waypoint !== null,
     hasMark: intents.mark ? intents.mark.value >= 0 : frame.mark >= 0,
@@ -111,17 +100,13 @@ function toHud(frame: Frame, intents: Intents): Hud {
 
 function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
   return (
-    a.phase === b.phase &&
-    a.winner === b.winner &&
-    a.elapsed === b.elapsed &&
+    a.hex === b.hex &&
+    a.battle === b.battle &&
+    a.early === b.early &&
     a.hasWaypoint === b.hasWaypoint &&
     a.hasMark === b.hasMark &&
     (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1]))
   );
-}
-
-function formatTime(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 type Point = { x: number; y: number };
@@ -131,9 +116,9 @@ function local(e: PointerEvent<HTMLElement> | WheelEvent, el: HTMLElement): Poin
   return { x: e.clientX - rect.left, y: e.clientY - rect.top };
 }
 
-type ViewProps = Props & { onRestart: () => void; speed: number; onSpeed: (speed: number) => void };
+type ViewProps = Props & { speed: number; onSpeed: (speed: number) => void };
 
-function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
+function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<BattleRenderer | null>(null);
@@ -204,7 +189,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
 
   const togglePause = useCallback(() => {
     const f = frameRef.current;
-    if (!f || f.phase === "over") return;
+    if (!f) return;
     const next = !pausedRef.current;
     pausedRef.current = next;
     clientRef.current?.setPaused(next);
@@ -267,8 +252,6 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     clientRef.current?.setSpeed(SPEEDS[speed]!);
   }, [speed]);
 
-  const approaching = hud?.phase === "approach";
-  const over = hud?.phase === "over";
 
   const startPinch = () => {
     const [a, b] = [...pointersRef.current.values()];
@@ -328,7 +311,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
     const wasPress = pointersRef.current.size === 1 && gestureRef.current === "pan" && pressRef.current && !pressRef.current.moved;
     pointersRef.current.delete(e.pointerId);
-    if (wasPress && e.type === "pointerup" && frameRef.current && frameRef.current.phase !== "over") {
+    if (wasPress && e.type === "pointerup" && frameRef.current) {
       // A click (not a drag): mark the enemy ship under it, or else send the fleet there.
       const s = local(e, e.currentTarget);
       const r = rendererRef.current;
@@ -445,34 +428,34 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
 
       {hud && (
         <div className="battle-clock">
-          <span className="battle-phase"># {over ? "ended" : paused ? "paused" : approaching ? "inbound" : "battle"}</span>
+          <span className="battle-phase"># hex {hud.hex}{paused ? " · paused" : hud.battle ? " · battle" : ""}</span>
           <span className="battle-counts" aria-live="off">
             <span className="count-you">{hud.alive[PLAYER]}</span>
-            <span className="count-sep">vs</span>
-            <span className="count-enemy">{approaching ? "?" : hud.alive[ENEMY]}</span>
+            {hud.alive[ENEMY] > 0 && (
+              <>
+                <span className="count-sep">vs</span>
+                <span className="count-enemy">{hud.alive[ENEMY]}</span>
+              </>
+            )}
           </span>
-          {!over && (
-            <div className="battle-action">
-              {hud.hasMark && (
-                <button type="button" className="code-btn" onClick={() => orderMark(-1)} title="Clear the marked enemy">
-                  clear_mark()
-                </button>
-              )}
-              {hud.hasWaypoint && (
-                <button type="button" className="code-btn" onClick={() => orderWaypoint(null)} title="Clear the waypoint">
-                  clear_waypoint()
-                </button>
-              )}
-              {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
-            </div>
-          )}
-          {!over && (
-            <div className="battle-action">
-              <button type="button" className="code-btn" onClick={togglePause} title={paused ? "Resume (Space)" : "Pause (Space)"} aria-pressed={paused}>
-                {paused ? "resume()" : "pause()"}
+          <div className="battle-action">
+            {hud.hasMark && (
+              <button type="button" className="code-btn" onClick={() => orderMark(-1)} title="Clear the marked enemy">
+                clear_mark()
               </button>
-            </div>
-          )}
+            )}
+            {hud.hasWaypoint && (
+              <button type="button" className="code-btn" onClick={() => orderWaypoint(null)} title="Clear the waypoint">
+                clear_waypoint()
+              </button>
+            )}
+            {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
+          </div>
+          <div className="battle-action">
+            <button type="button" className="code-btn" onClick={togglePause} title={paused ? "Resume (Space)" : "Pause (Space)"} aria-pressed={paused}>
+              {paused ? "resume()" : "pause()"}
+            </button>
+          </div>
           <label className="battle-speed">
             <span className="battle-note">speed</span>
             <input
@@ -498,35 +481,15 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         onPointerMove={onMinimapPointer}
       />
 
-      {paused && !over ? (
+      {paused ? (
         <p className="battle-hint">// paused: drag, WASD or the minimap to look around; click an enemy to mark it or the map to set a waypoint. space resumes.</p>
-      ) : approaching && (
+      ) : hud?.early && (
         <p className="battle-hint">
-          {fleetEmpty
-            ? "// your fleet is empty: your flagship fights alone. move the cursor away from it to fly."
-            : "// move the cursor away from your flagship to fly toward it; bring it back near to hold still."}
+          {fleetEmpty ? "// your fleet is empty: your flagship flies alone. " : ""}
+          // move the cursor away from your flagship to fly toward it; bring it back near to hold still. fly into an edge to cross into the next hex.
         </p>
       )}
 
-      {over && (
-        <div className="battle-result">
-          <div className="result-card">
-            <p className="term-comment"># battle over · {formatTime(hud.elapsed)}</p>
-            <h2 className="result-title">{hud.winner === PLAYER ? "Victory" : hud.winner === ENEMY ? "Defeat" : "Draw"}</h2>
-            <p className="term-comment">
-              {`// ${hud.alive[PLAYER]} of your ships survived · ${hud.alive[ENEMY]} enemy ships left`}
-            </p>
-            <div className="term-actions">
-              <button type="button" className="code-btn" onClick={onRestart}>
-                play_again()
-              </button>
-              <button type="button" className="code-btn" onClick={onHome}>
-                return_home()
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

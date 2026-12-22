@@ -61,9 +61,9 @@ The first taste of the new game: inside one hex, flying the flagship with a flee
 
 The big structural step: many hexes, an event-driven world sim, and the phase rhythm.
 
-- [ ] Seeded procedural hex map (axial coordinates; the hex math already exists).
+- [x] Seeded procedural hex map (axial coordinates): endless, each hex seeded from the world seed and its coordinates ([src/sim/map.ts](../src/sim/map.ts)). Hexes are empty space until Milestone 3 adds bodies.
 - [ ] `WorldSim`, event-driven: it acts only when something happens (ships crossed an edge, battle ended, phase check passed). It shares one global tick with every hex.
-- [ ] One `HexSim` per occupied hex, all stepped in a fixed order in the single worker, all at full fidelity.
+- [x] One `HexSim` per occupied hex, all stepped in a fixed order in the single worker, all at full fidelity. A hex starts being simulated when ships enter it and stops when it's empty; ships keep their global ids across hexes, and slots are reused.
 - [ ] Physical moves: from the flagship interface, select ships and pick an adjacent hex; the cost is paid up front and never refunded; the selected ships (the flagship only if selected) fly to the facing edge; each ship transfers to the neighbor's arena as it crosses and enters at the matching edge.
 - [ ] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put).
 - [ ] Phase advance rule (no ship in a hex it held last phase); at each phase change, place a simple set of bot fleets nearby.

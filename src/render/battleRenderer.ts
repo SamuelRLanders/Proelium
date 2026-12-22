@@ -1,4 +1,5 @@
 import { Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
+import { hexCenter, sameHex } from "../sim/map";
 import { SHIP_CLASS_IDS, SHIP_CLASSES } from "../sim/shipClasses";
 import type { Frame } from "../worker/protocol";
 import { modelBounds, UNIT_MODELS, type ShipModel } from "./shipModels";
@@ -158,22 +159,28 @@ export class BattleRenderer {
 
   setFrame(frame: Frame): void {
     const now = performance.now();
-    this.prev = this.curr;
+    // A new hex: nothing to interpolate from, and the old hex's effects are gone.
+    const moved = this.curr !== null && !sameHex(this.curr.hex, frame.hex);
+    this.prev = moved ? null : this.curr;
     this.curr = frame;
     this.currAt = now;
+    if (moved) {
+      this.beams = [];
+      this.blips = [];
+    }
 
     for (let k = 0; k < frame.shots.length; k += 2) {
       const from = frame.shots[k]!;
       const attack = SHIP_CLASSES[SHIP_CLASS_IDS[frame.cls[from]!]!].attack;
       this.beams.push({ from, to: frame.shots[k + 1]!, born: now, width: 0.7 + attack.damage * 0.1 });
     }
-    for (const i of frame.deaths) {
-      const id = SHIP_CLASS_IDS[frame.cls[i]!]!;
+    for (let k = 0; k < frame.deaths.length; k += 4) {
+      const id = SHIP_CLASS_IDS[frame.deaths[k + 2]!]!;
       this.blips.push({
-        x: frame.pos[i * 4]!,
-        y: frame.pos[i * 4 + 1]!,
+        x: frame.deaths[k]!,
+        y: frame.deaths[k + 1]!,
         r: Math.max(3, SHIP_CLASSES[id].radius),
-        color: TEAM_COLORS[frame.team[i] as 0 | 1],
+        color: TEAM_COLORS[frame.deaths[k + 3] as 0 | 1],
         born: now,
       });
     }
@@ -201,11 +208,11 @@ export class BattleRenderer {
 
   /**
    * Whether the camera is locked onto the player's flagship, keeping it at the centre of the
-   * screen: while it's alive and the battle runs, unless the UI has freed the camera.
+   * screen: while it's alive, unless the UI has freed the camera.
    */
   get following(): boolean {
     const f = this.curr;
-    return !!f && !this.free && f.phase !== "over" && f.flagship >= 0 && f.alive[f.flagship] === 1;
+    return !!f && !this.free && f.flagship >= 0 && f.alive[f.flagship] === 1;
   }
 
   /**
@@ -437,14 +444,17 @@ export class BattleRenderer {
 
     // Stars: tiles in screen space. Their offset follows the camera exactly (times depth, for
     // parallax), so panning reads as movement; their size is clamped so they stay small dots.
+    // They're laid out over the whole map, so crossing into the next hex doesn't jump them.
     const starFade = 0.5 + 0.5 * Math.min(1, Math.max(0, (zoom - 0.1) / 0.4));
+    const origin = hexCenter(f.hex, f.radius);
+    const skyX = this.cam.x + origin.x, skyY = this.cam.y + origin.y;
     for (const layer of this.stars) {
       const s = layer.sprite;
       s.width = sw;
       s.height = sh;
       const move = zoom * layer.depth;
       s.tileScale.set(Math.min(Math.max(move, 0.5), 1.2));
-      s.tilePosition.set(sw / 2 - this.cam.x * move, sh / 2 - this.cam.y * move);
+      s.tilePosition.set(sw / 2 - skyX * move, sh / 2 - skyY * move);
       s.alpha = layer.alpha * starFade;
     }
 
@@ -507,12 +517,13 @@ export class BattleRenderer {
 
   /**
    * Ship i's position a fraction t (clamped to 1) of the way from the previous frame to the
-   * current one. Returns a shared buffer, overwritten by the next call.
+   * current one (if the same ship was in that slot then). Returns a shared buffer, overwritten
+   * by the next call.
    */
   private lerpPos(i: number, t: number): number[] {
     const f = this.curr!, p = this.prev, out = this.lerpOut;
     const x = f.pos[i * 4]!, y = f.pos[i * 4 + 1]!;
-    if (!p || i >= p.count || !p.alive[i]) {
+    if (!p || i >= p.count || !p.alive[i] || p.gid[i] !== f.gid[i]) {
       out[0] = x;
       out[1] = y;
     } else {

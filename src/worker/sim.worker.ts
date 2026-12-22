@@ -2,11 +2,13 @@
 // Hosts the headless sim off the main thread. Steps the world on a fixed timestep using the
 // wall clock (fine here: timing only decides *when* ticks run, never what they compute), turns
 // requests from the UI into inputs scheduled for the next tick, and posts a Frame of the shown
-// hex after each batch.
+// hex (the one the flagship is in) after each batch.
 
+import { makeArena } from "../sim/arena";
 import { TICK_RATE } from "../sim/constants";
-import { PLAYER, type HexSim, type Input } from "../sim/hexSim";
-import { World, type HexInput } from "../sim/world";
+import { PLAYER, type Input } from "../sim/hexSim";
+import { sameHex, type HexCoord } from "../sim/map";
+import { HOME, World, type HexInput } from "../sim/world";
 import type { Frame, ToWorker } from "./protocol";
 
 const TICK_MS = 1000 / TICK_RATE;
@@ -19,8 +21,8 @@ let speed = 1;
 /** No ticks run while paused. */
 let paused = false;
 let world: World | null = null;
-/** The hex the player is in, which the renderer shows: for now the world's first hex. */
-let battle: HexSim | null = null;
+/** The hex the renderer shows: the flagship's, or while it has none, the last one it was in. */
+let shownAt: HexCoord = HOME;
 let timer: ReturnType<typeof setInterval> | undefined;
 let last = 0;
 let acc = 0;
@@ -32,12 +34,12 @@ const shots: number[] = [];
 const deaths: number[] = [];
 const rams: number[] = [];
 
-/** A hex input before it's given a tick. */
+/** A hex input before it's given a tick and a hex. */
 type Untimed<T> = T extends unknown ? Omit<T, "tick"> : never;
 
 /** Schedules a hex input for the shown hex at the next tick. */
 function send(input: Untimed<Input>): void {
-  world!.queue({ ...input, tick: world!.tick, to: world!.coords[0]! } as HexInput);
+  world!.queue({ ...input, tick: world!.tick, to: shownAt } as HexInput);
 }
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
@@ -45,7 +47,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   switch (msg.type) {
     case "start":
       world = new World(msg.setup);
-      battle = world.hexes[0]!;
+      shownAt = HOME;
       lastSeq = 0;
       paused = false;
       steerWanted.dx = steerWanted.dy = steerSent.dx = steerSent.dy = 0;
@@ -57,7 +59,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       break;
     case "waypoint":
       lastSeq = msg.seq;
-      if (battle && battle.phase !== "over") {
+      if (world) {
         send(
           msg.point
             ? { kind: "waypoint", player: PLAYER, x: msg.point.x, y: msg.point.y }
@@ -67,9 +69,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       break;
     case "mark":
       lastSeq = msg.seq;
-      if (battle && battle.phase !== "over") {
-        send(msg.gid === null ? { kind: "clearMark", player: PLAYER } : { kind: "mark", player: PLAYER, gid: msg.gid });
-      }
+      if (world) send(msg.gid === null ? { kind: "clearMark", player: PLAYER } : { kind: "mark", player: PLAYER, gid: msg.gid });
       break;
     case "steer":
       steerWanted.dx = msg.dx;
@@ -87,13 +87,12 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "stop":
       clearInterval(timer);
       world = null;
-      battle = null;
       break;
   }
 };
 
 function loop(): void {
-  if (!world || !battle || paused) return;
+  if (!world || paused) return;
   const now = performance.now();
   acc += now - last;
   last = now;
@@ -101,57 +100,68 @@ function loop(): void {
   let steps = 0;
   while (acc >= tickMs && steps < MAX_STEPS_PER_LOOP) {
     // Steering changes with every pointer move: pass on only the latest, at most once a tick.
-    if (battle.phase !== "over" && (steerWanted.dx !== steerSent.dx || steerWanted.dy !== steerSent.dy)) {
+    if (steerWanted.dx !== steerSent.dx || steerWanted.dy !== steerSent.dy) {
       steerSent.dx = steerWanted.dx;
       steerSent.dy = steerWanted.dy;
-      send({ kind: "steer", player: PLAYER, dx: steerSent.dx, dy: steerSent.dy });
+      world.queue({ to: "world", kind: "steer", tick: world.tick, player: PLAYER, dx: steerSent.dx, dy: steerSent.dy });
     }
     world.step();
-    shots.push(...battle.shots);
-    deaths.push(...battle.deaths);
-    rams.push(...battle.rams);
+    // Follow the flagship into whatever hex it's in now. Events from the old hex don't carry over.
+    const flagshipHex = world.flagshipHex();
+    if (flagshipHex) {
+      const at = world.coordOf(flagshipHex);
+      if (!sameHex(at, shownAt)) {
+        shownAt = at;
+        shots.length = deaths.length = rams.length = 0;
+      }
+    }
+    const b = world.hexAt(shownAt);
+    if (b) {
+      shots.push(...b.shots);
+      deaths.push(...b.deaths);
+      rams.push(...b.rams);
+    }
     acc -= tickMs;
     steps++;
   }
   if (steps === MAX_STEPS_PER_LOOP) acc = Math.min(acc, tickMs); // fell behind: slow down, don't spiral
   if (steps > 0) post();
-  // The prototype has one battle: once it's over there's nothing left to run.
-  if (battle.phase === "over") clearInterval(timer);
 }
 
 function post(): void {
-  const b = battle!;
-  const n = b.count;
+  const w = world!;
+  const b = w.hexAt(shownAt);
+  const arena = b?.arena ?? makeArena(w.radius);
+  const n = b ? b.count : 0;
   const pos = new Float32Array(n * 4);
   for (let i = 0; i < n; i++) {
-    pos[i * 4] = b.x[i]!;
-    pos[i * 4 + 1] = b.y[i]!;
-    pos[i * 4 + 2] = b.hx[i]!;
-    pos[i * 4 + 3] = b.hy[i]!;
+    pos[i * 4] = b!.x[i]!;
+    pos[i * 4 + 1] = b!.y[i]!;
+    pos[i * 4 + 2] = b!.hx[i]!;
+    pos[i * 4 + 3] = b!.hy[i]!;
   }
   const frame: Frame = {
     type: "frame",
-    tick: b.tick,
-    phase: b.phase,
-    winner: b.winner,
-    battleStartTick: b.battleStartTick,
+    tick: w.tick,
+    hex: { q: shownAt.q, r: shownAt.r },
+    battle: b?.battle ?? false,
     tickMs: TICK_MS / speed,
-    waypoint: b.hasWaypoint[PLAYER] ? { x: b.waypointX[PLAYER], y: b.waypointY[PLAYER] } : null,
-    mark: b.mark[PLAYER],
-    radius: b.arena.radius,
-    width: b.width,
-    height: b.height,
+    waypoint: b?.hasWaypoint[PLAYER] ? { x: b.waypointX[PLAYER], y: b.waypointY[PLAYER] } : null,
+    mark: b ? b.mark[PLAYER] : -1,
+    radius: arena.radius,
+    width: arena.width,
+    height: arena.height,
     count: n,
     pos,
-    team: b.team.slice(0, n),
-    gid: b.gid.slice(0, n),
-    cls: b.cls.slice(0, n),
-    alive: b.alive.slice(0, n),
+    team: b ? b.team.slice(0, n) : new Uint8Array(0),
+    gid: b ? b.gid.slice(0, n) : new Int32Array(0),
+    cls: b ? b.cls.slice(0, n) : new Uint8Array(0),
+    alive: b ? b.alive.slice(0, n) : new Uint8Array(0),
     shots: Int32Array.from(shots),
-    deaths: Int32Array.from(deaths),
+    deaths: Float32Array.from(deaths),
     rams: Float32Array.from(rams),
-    aliveCount: [b.aliveCount[0], b.aliveCount[1]],
-    flagship: b.flagship[PLAYER],
+    aliveCount: b ? [b.aliveCount[0], b.aliveCount[1]] : [0, 0],
+    flagship: b ? b.flagship[PLAYER] : -1,
     lastSeq,
   };
   shots.length = 0;

@@ -83,7 +83,7 @@ Fleets move one adjacent hex at a time and may leave the player's connected terr
 
 ### Map
 
-- The map is a grid of procedurally generated hexes.
+- The map is an endless grid of procedurally generated hexes, generated from the world seed as it's explored.
 - The player can have multiple fleets in different hexes at once.
 
 **Connection:** a hex is connected if a line of occupied hexes can be drawn from it to the hex holding the player's flagship.
@@ -91,6 +91,7 @@ Fleets move one adjacent hex at a time and may leave the player's connected terr
 ### Moving between hexes
 
 - A fleet can only move to an adjacent hex. To go farther, it moves one hex at a time.
+- The flagship simply flies across an edge into the neighbouring hex when the player steers it into that edge. It needs no move order.
 - Moves are physical. Each hex has six edges, one facing each neighbor. To move, ships fly to the edge facing the destination and cross it, then enter the next hex at the matching edge. Slow ships take longer to get out, exactly as in a retreat.
 - Moves are ordered and paid for from the flagship interface, where most of the player's control happens. The player selects ships, picks the destination, and pays the whole cost up front when the move is ordered. The selected ships then head for the edge facing the destination. The flagship goes only if it is one of the selected ships, so the player can send a raid or dash without it, or move a fleet in another connected hex.
 - A move can't be refunded, even if it is cancelled or some ships never make it out of the hex.
@@ -543,6 +544,15 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Arena size (prototype) | A hex is 3000 units from centre to corner, so a fighter needs about 45 s to cross it. | The 7200 × 4500 rectangle. | Big enough that crossing takes meaningful time and the flagship has room to manoeuvre. |
 | Yield (prototype) | Removed from the battle prototype. | A yield button that ended the battle as a defeat. | Retreat replaces yield in the full design; until it exists, battles run to the end. |
 | Flying the flagship | Cursor steering with a dead zone: inside a circle around the flagship covering about 20% of the screen it holds still; outside it heads toward the cursor, steering smoothly. The camera keeps the flagship centred; the map can't be dragged or panned while it follows. | Keyboard flying (the roadmap's first idea). | Easy to stop (bring the cursor in) and easy to manoeuvre, with one hand on the mouse. |
+
+### Milestone 2 prototype (2026-12-21)
+
+| Topic | Decision | Replaced | Why |
+| --- | --- | --- | --- |
+| Map size | Endless: hexes are generated from the world seed as needed, and only hexes with ships in them are simulated. | A bounded map, considered. | An endless game wants an endless map; generating by coordinates keeps it deterministic in any visiting order. |
+| Flagship between hexes | The flagship crosses into the neighbouring hex by flying into the edge facing it (steered into it, not skimming along it). | Moving only through ordered moves. | The player is flying it anyway; it's also how they reach a battle elsewhere. |
+| Bots in Milestone 2 | No bot fleets in play while the map system is built. The bot code is kept (and tested) for later. | Bot fleets placed at each phase change. | Build and judge the map, moves and phases first. |
+| Hex contents in Milestone 2 | Empty space; bodies and resources arrive with the economy (Milestone 3). | Undefined. | Nothing to harvest yet. |
 
 ## Open questions and benched ideas
 

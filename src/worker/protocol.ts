@@ -1,9 +1,9 @@
-import type { Phase } from "../sim/hexSim";
+import type { HexCoord } from "../sim/map";
 import type { WorldSetup } from "../sim/world";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
-  /** Start a world. The prototype shows its first hex, where the human player fights. */
+  /** Start a world. Frames show the hex the player's flagship is in. */
   | { type: "start"; setup: WorldSetup }
   /** Set (or with null, clear) the waypoint idle ships head for. `seq` increases with each request. */
   | { type: "waypoint"; seq: number; point: { x: number; y: number } | null }
@@ -27,10 +27,10 @@ export type ToWorker =
 export interface Frame {
   type: "frame";
   tick: number;
-  phase: Phase;
-  winner: number;
-  /** Tick the battle phase began (-1 until then). */
-  battleStartTick: number;
+  /** The hex shown: the one the flagship is in, or while it has none, the last one it was in. */
+  hex: HexCoord;
+  /** Both sides have ships in the shown hex. */
+  battle: boolean;
   /** Real milliseconds per sim tick at the current playback speed (for interpolation). */
   tickMs: number;
   /** The human player's waypoint, or null. */
@@ -43,7 +43,7 @@ export interface Frame {
   width: number;
   height: number;
   count: number;
-  /** Per ship: x, y, heading x, heading y. */
+  /** Per slot: x, y, heading x, heading y. Slots are reused: `gid` says which ship is in one. */
   pos: Float32Array;
   team: Uint8Array;
   /** Each ship's global id. */
@@ -52,8 +52,8 @@ export interface Frame {
   alive: Uint8Array;
   /** [shooter, target] pairs since the previous frame. */
   shots: Int32Array;
-  /** Ships destroyed since the previous frame. */
-  deaths: Int32Array;
+  /** Ships destroyed since the previous frame: x, y, class, team. */
+  deaths: Float32Array;
   /** Ram hits since the previous frame: x, y where the hulls met. */
   rams: Float32Array;
   aliveCount: [number, number];
