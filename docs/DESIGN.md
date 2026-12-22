@@ -49,7 +49,7 @@ The game runs in real time, with discrete phases layered on top for pacing. The 
 
 ### Real-time layer
 
-- Inside a hex, the player flies the flagship freely, and the camera follows it.
+- Inside a hex, the player flies the flagship freely, and the camera follows it, keeping it at the centre of the screen. Steering uses the cursor: within an invisible circle around the flagship (about a fifth of the screen) it holds still; outside it, it heads toward the cursor, turning and speeding up smoothly like other ships rather than snapping to the cursor's direction.
 - Other ships do not simply follow the flagship. Each ship acts on its default behavior or its program: some follow the flagship, some harvest, some patrol the edge of the hex, and some sit in the center guarding resources.
 - Harvesting, refining, building, exploring and fighting all happen in real time.
 
@@ -534,6 +534,7 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Rammer | Survives its hits: takes some damage, bounces off, veers away and returns after a cooldown. | One-shot rammers (like the old drones), considered. | Keeps it distinct from the suicide bomber, which is the one-shot ship. |
 | Flagship weapon | For now the flagship fires a laser on its own at enemies in range, like other ships. | One special weapon. | The special weapon will change as the game develops; a plain laser lets the flagship take part now. |
 | Bot flagships | Bot fleets have no flagship for now. | Undefined. | Bot flagships matter once information exists (destroying one is how it's gained). |
+| Flying the flagship | Cursor steering with a dead zone: inside a circle around the flagship covering about 20% of the screen it holds still; outside it heads toward the cursor, steering smoothly. The camera keeps the flagship centred; the map can't be dragged or panned while it follows. | Keyboard flying (the roadmap's first idea). | Easy to stop (bring the cursor in) and easy to manoeuvre, with one hand on the mouse. |
 
 ## Open questions and benched ideas
 

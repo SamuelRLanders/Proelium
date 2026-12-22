@@ -7,6 +7,11 @@ export type ToWorker =
   | { type: "start"; setup: WorldSetup }
   /** Set (or with null, clear) the point idle ships head for. `seq` increases with each request. */
   | { type: "target"; seq: number; point: { x: number; y: number } | null }
+  /**
+   * Steer the flagship toward (dx, dy), or hold still with (0, 0). Sent as often as the pointer
+   * moves: the worker passes on at most one change per tick.
+   */
+  | { type: "steer"; dx: number; dy: number }
   /** During battle, give up: the enemy wins. */
   | { type: "yield"; seq: number }
   /** Playback speed: sim ticks run this many times faster than real time. Not a sim input. */
@@ -45,6 +50,8 @@ export interface Frame {
   /** Ram hits since the previous frame: x, y where the hulls met. */
   rams: Float32Array;
   aliveCount: [number, number];
+  /** Slot of the human player's flagship, or -1 once it's destroyed. */
+  flagship: number;
   /** Highest request seq (target, yield) the worker has passed on to the sim. */
   lastSeq: number;
 }

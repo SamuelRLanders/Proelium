@@ -43,7 +43,7 @@ Small and mostly invisible. Prepares the code for everything after it.
 The first taste of the new game: inside one hex, flying the flagship with a fleet around you.
 
 - [x] Hexagonal arena with six edges (replacing the rectangle), sized so crossing it takes meaningful time.
-- [ ] The flagship: flown by the player (keyboard, gamepad later), camera follows it, needs no charge. Steering is recorded as changes in direction scheduled for a tick, so replays still work.
+- [x] The flagship: flown by the player with the cursor (a dead zone around it holds it still), camera follows it, needs no charge. Steering is recorded as changes in direction scheduled for a tick, so replays still work.
 - [ ] Default behaviors as rule lists: follow the flagship, guard the center, patrol the edge, attack enemies in sight.
 - [ ] Flagship powers: assign a target to an enemy ship; one special weapon.
 - [x] Start the new roster: Flagship, Fighter and Rammer, replacing the old classes (stats are first guesses).

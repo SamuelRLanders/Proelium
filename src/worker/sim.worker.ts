@@ -23,6 +23,9 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let last = 0;
 let acc = 0;
 let lastSeq = 0;
+/** The steering the UI wants, and the steering last passed on to the sim. */
+const steerWanted = { dx: 0, dy: 0 };
+const steerSent = { dx: 0, dy: 0 };
 const shots: number[] = [];
 const deaths: number[] = [];
 const rams: number[] = [];
@@ -42,6 +45,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       world = new World(msg.setup);
       battle = world.hexes[0]!;
       lastSeq = 0;
+      steerWanted.dx = steerWanted.dy = steerSent.dx = steerSent.dy = 0;
       acc = 0;
       last = performance.now();
       clearInterval(timer);
@@ -57,6 +61,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
             : { kind: "clearTarget", player: PLAYER },
         );
       }
+      break;
+    case "steer":
+      steerWanted.dx = msg.dx;
+      steerWanted.dy = msg.dy;
       break;
     case "yield":
       lastSeq = msg.seq;
@@ -81,6 +89,12 @@ function loop(): void {
   const tickMs = TICK_MS / speed;
   let steps = 0;
   while (acc >= tickMs && steps < MAX_STEPS_PER_LOOP) {
+    // Steering changes with every pointer move: pass on only the latest, at most once a tick.
+    if (battle.phase !== "over" && (steerWanted.dx !== steerSent.dx || steerWanted.dy !== steerSent.dy)) {
+      steerSent.dx = steerWanted.dx;
+      steerSent.dy = steerWanted.dy;
+      send({ kind: "steer", player: PLAYER, dx: steerSent.dx, dy: steerSent.dy });
+    }
     world.step();
     shots.push(...battle.shots);
     deaths.push(...battle.deaths);
@@ -125,6 +139,7 @@ function post(): void {
     deaths: Int32Array.from(deaths),
     rams: Float32Array.from(rams),
     aliveCount: [b.aliveCount[0], b.aliveCount[1]],
+    flagship: b.flagship[PLAYER],
     lastSeq,
   };
   shots.length = 0;

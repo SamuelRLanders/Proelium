@@ -25,7 +25,8 @@ import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from 
  *
  * Movement: each ship only sees enemies within DETECTION_RANGE. It attacks the nearest one it
  * sees; with none in sight it flies to its side's target point, or else to the map center, and
- * circles it there.
+ * circles it there. A flagship is flown by its player instead (steer inputs): it goes where it's
+ * steered, or holds still, and only picks its own targets to fire at.
  */
 
 export const PLAYER = 0;
@@ -75,6 +76,18 @@ export interface ClearTargetInput {
   player: number;
 }
 
+/**
+ * Steers the player's flagship: it heads in direction (dx, dy) at top speed, or with (0, 0) slows
+ * to a stop and holds still. Only the direction matters, not the length.
+ */
+export interface SteerInput {
+  kind: "steer";
+  tick: number;
+  player: number;
+  dx: number;
+  dy: number;
+}
+
 /** During battle, a player gives up: the battle ends at once and the other side wins. */
 export interface YieldInput {
   kind: "yield";
@@ -82,7 +95,7 @@ export interface YieldInput {
   player: number;
 }
 
-export type Input = TargetInput | ClearTargetInput | YieldInput;
+export type Input = TargetInput | ClearTargetInput | SteerInput | YieldInput;
 
 const RAM = 0, LASER = 1;
 
@@ -197,6 +210,9 @@ export class HexSim {
   readonly hasTarget: [boolean, boolean] = [false, false];
   readonly targetX: [number, number] = [0, 0];
   readonly targetY: [number, number] = [0, 0];
+  /** Each player's flagship steering: a unit direction, or (0, 0) to hold still. */
+  readonly steerX: [number, number] = [0, 0];
+  readonly steerY: [number, number] = [0, 0];
 
   /**
    * Events from the last step: laser [shooter, target] pairs, destroyed ship indices, and ram
@@ -303,6 +319,16 @@ export class HexSim {
         if (!this.hasTarget[p]) return false;
         this.hasTarget[p] = false;
         return true;
+      case "steer": {
+        const { dx, dy } = input;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+        const l = Math.sqrt(dx * dx + dy * dy);
+        const sx = l > 1e-9 ? dx / l : 0, sy = l > 1e-9 ? dy / l : 0;
+        if (sx === this.steerX[p] && sy === this.steerY[p]) return false;
+        this.steerX[p] = sx;
+        this.steerY[p] = sy;
+        return true;
+      }
       case "yield":
         if (this.phase !== "battle") return false;
         this.yielded = p;
@@ -407,8 +433,22 @@ export class HexSim {
 
     if (this.cooldown[i]! > 0) this.cooldown[i]!--;
 
+    const team = this.team[i] as 0 | 1;
+    // A flagship is flown by its player: it goes where it's steered and fires at whatever it sees in range.
+    const piloted = this.flagship[team] === i;
     let dvx = 0, dvy = 0;
-    if (t >= 0) {
+    if (piloted) {
+      dvx = this.steerX[team] * s.speed;
+      dvy = this.steerY[team] * s.speed;
+      if (t >= 0 && s.attack === LASER && this.cooldown[i] === 0) {
+        const dx = x[t]! - x[i]!, dy = y[t]! - y[i]!;
+        if (dx * dx + dy * dy <= s.rangeSq) {
+          this.cooldown[i] = s.cooldown;
+          this.shots.push(i, t);
+          this.damage(t, s.damage);
+        }
+      }
+    } else if (t >= 0) {
       const dx = x[t]! - x[i]!;
       const dy = y[t]! - y[i]!;
       const d = Math.sqrt(dx * dx + dy * dy);
@@ -459,7 +499,6 @@ export class HexSim {
       }
     } else {
       // Nothing in sight: head for the side's target point, or the map center, and circle it.
-      const team = this.team[i] as 0 | 1;
       const gx = this.hasTarget[team] ? this.targetX[team] : this.arena.cx;
       const gy = this.hasTarget[team] ? this.targetY[team] : this.arena.cy;
       const dx = gx - x[i]!, dy = gy - y[i]!;
@@ -478,10 +517,11 @@ export class HexSim {
       dvy = (wy / wl) * sp;
     }
 
-    // Separation from nearby friendly ships so groups don't collapse into a point.
+    // Separation from nearby friendly ships so groups don't collapse into a point. The flagship
+    // goes exactly where it's steered; the fleet makes way for it.
     const g = this.grid;
     const cx = g.cellX(x[i]!), cy = g.cellY(y[i]!);
-    for (let gy = Math.max(0, cy - 1); gy <= Math.min(g.rows - 1, cy + 1); gy++) {
+    if (!piloted) for (let gy = Math.max(0, cy - 1); gy <= Math.min(g.rows - 1, cy + 1); gy++) {
       for (let gx = Math.max(0, cx - 1); gx <= Math.min(g.cols - 1, cx + 1); gx++) {
         const cell = gy * g.cols + gx;
         for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
@@ -640,7 +680,7 @@ export function stateHash(b: HexSim): number {
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasTarget[p] ? 1 : 0), 0x01000193);
-    const w = new Uint32Array(new Float64Array([b.targetX[p], b.targetY[p]]).buffer);
+    const w = new Uint32Array(new Float64Array([b.targetX[p], b.targetY[p], b.steerX[p], b.steerY[p]]).buffer);
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
   }
   h = Math.imul(h ^ (b.yielded + 1), 0x01000193);

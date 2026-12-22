@@ -289,6 +289,78 @@ describe("HexSim", () => {
     });
   });
 
+  describe("flying the flagship", () => {
+    const steer = (b: HexSim, dx: number, dy: number) => b.queue({ kind: "steer", tick: b.tick, player: PLAYER, dx, dy });
+    const speed = (b: HexSim, i: number) => Math.hypot(b.vx[i]!, b.vy[i]!);
+    const TOP = 120 / 30; // flagship top speed, per tick
+
+    it("holds still until it's steered, while the fleet circles", () => {
+      const b = new HexSim(setup());
+      const { cx, cy } = b.arena;
+      for (let t = 0; t < ENEMY_ARRIVAL_TICKS - 1; t++) b.step();
+      expect([b.x[0], b.y[0]]).toEqual([cx, cy]);
+      expect(speed(b, 1)).toBeGreaterThan(1);
+    });
+
+    it("heads the way it's steered, turning smoothly, then slows to a stop", () => {
+      const b = new HexSim(setup({ playerFleet: emptyFleet() }));
+      const { cx, cy } = b.arena;
+      steer(b, 1000, 0);
+      b.step();
+      expect(speed(b, 0)).toBeLessThan(TOP / 2); // it speeds up, not instantly
+      for (let t = 0; t < 90; t++) b.step();
+      expect(b.vx[0]).toBeCloseTo(TOP, 2);
+      expect(b.vy[0]).toBeCloseTo(0, 6);
+      expect(b.x[0]).toBeGreaterThan(cx + 150);
+
+      steer(b, 0, -7); // only the direction counts
+      b.step();
+      expect(b.vx[0]).toBeGreaterThan(TOP / 2); // still mostly heading right after one tick
+      for (let t = 0; t < 90; t++) b.step();
+      expect(b.vx[0]).toBeCloseTo(0, 2);
+      expect(b.vy[0]).toBeCloseTo(-TOP, 2);
+
+      steer(b, 0, 0);
+      for (let t = 0; t < 90; t++) b.step();
+      expect(speed(b, 0)).toBeLessThan(0.01);
+      expect(b.y[0]).toBeLessThan(cy - 150);
+    });
+
+    it("logs only steering that changes something", () => {
+      const b = new HexSim(setup({ playerFleet: emptyFleet() }));
+      steer(b, 0, 0); // already holding still
+      steer(b, 3, 4);
+      steer(b, 30, 40); // same direction
+      b.queue({ kind: "steer", tick: b.tick, player: PLAYER, dx: NaN, dy: 1 });
+      b.step();
+      expect(b.inputLog).toEqual([{ kind: "steer", tick: 0, player: PLAYER, dx: 3, dy: 4 }]);
+      expect([b.steerX[PLAYER], b.steerY[PLAYER]]).toEqual([0.6, 0.8]);
+    });
+
+    it("only steers the flagship", () => {
+      const a = new HexSim(setup());
+      const b = new HexSim(setup());
+      steer(b, 1, 0);
+      for (let t = 0; t < 30; t++) {
+        a.step();
+        b.step();
+      }
+      expect(b.x[0]).toBeGreaterThan(a.x[0]! + 50);
+      // The fleet only differs where it makes way for the flagship: the ship farthest from it barely moves.
+      const far = a.count - 1;
+      expect(Math.hypot(b.x[far]! - a.x[far]!, b.y[far]! - a.y[far]!)).toBeLessThan(0.5);
+    });
+
+    it("fires at an enemy in range while it flies", () => {
+      const b = placed([at(PLAYER, "flagship", 1000, 1500), at(ENEMY, "fighter", 1200, 1500)]);
+      steer(b, 0, 1);
+      for (let t = 0; t < 90 && b.phase !== "over"; t++) b.step();
+      expect(b.phase).toBe("over");
+      expect(b.winner).toBe(PLAYER);
+      expect(b.x[0]).toBe(1000); // it kept its own course
+    });
+  });
+
   describe("yielding", () => {
     it("ends the battle at once with the other side winning, and replays", () => {
       const inputs: Input[] = [{ kind: "yield", tick: 150, player: PLAYER }];

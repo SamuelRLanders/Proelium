@@ -75,6 +75,8 @@ export class BattleRenderer {
   /** Camera: the world point at the center of the screen, and screen pixels per world unit. */
   private cam = { x: 0, y: 0, zoom: 1 };
   private camReady = false;
+  /** The UI has freed the camera from the flagship (e.g. while paused). */
+  private free = false;
   private readonly keysHeld = new Set<string>();
   private minimap: HTMLCanvasElement | null = null;
   /** Per-segment brightness of each of the arena's six edges. */
@@ -187,11 +189,29 @@ export class BattleRenderer {
     return Math.min(this.screenW / f.width, this.screenH / f.height) * 0.92;
   }
 
-  /** Keeps the zoom in range and the view on the map; centers the map on any axis where it fits on screen. */
+  /**
+   * Whether the camera is locked onto the player's flagship, keeping it at the centre of the
+   * screen: while it's alive and the battle runs, unless the UI has freed the camera.
+   */
+  get following(): boolean {
+    const f = this.curr;
+    return !!f && !this.free && f.phase !== "over" && f.flagship >= 0 && f.alive[f.flagship] === 1;
+  }
+
+  /** Frees the camera from the flagship (drag, keys and minimap pan it), or locks it back on. */
+  setFree(free: boolean): void {
+    this.free = free;
+  }
+
+  /**
+   * Keeps the zoom in range and the view on the map; centers the map on any axis where it fits on
+   * screen. While following the flagship, only the zoom is kept in range.
+   */
   private clampCamera(): void {
     const f = this.curr;
     if (!f) return;
     this.cam.zoom = Math.min(Math.max(this.cam.zoom, this.minZoom()), MAX_ZOOM);
+    if (this.following) return;
     const clampAxis = (c: number, size: number, screen: number) => {
       const half = screen / 2 / this.cam.zoom;
       if (half * 2 >= size) return size / 2;
@@ -204,6 +224,7 @@ export class BattleRenderer {
 
   /** Moves the view by a drag of (dx, dy) screen pixels. */
   panBy(dx: number, dy: number): void {
+    if (this.following) return;
     this.cam.x -= dx / this.cam.zoom;
     this.cam.y -= dy / this.cam.zoom;
     this.clampCamera();
@@ -211,6 +232,12 @@ export class BattleRenderer {
 
   /** Zooms by `factor`, keeping the world point under screen point (sx, sy) fixed. */
   zoomAt(sx: number, sy: number, factor: number): void {
+    if (this.following) {
+      // The flagship stays at the centre.
+      this.cam.zoom *= factor;
+      this.clampCamera();
+      return;
+    }
     const before = this.screenToWorldRaw(sx, sy);
     this.cam.zoom *= factor;
     this.clampCamera();
@@ -220,6 +247,7 @@ export class BattleRenderer {
   }
 
   centerOn(x: number, y: number): void {
+    if (this.following) return;
     this.cam.x = x;
     this.cam.y = y;
     this.clampCamera();
@@ -333,7 +361,12 @@ export class BattleRenderer {
       this.cam = { x: f.width / 2, y: f.height / 2, zoom: 1 };
       this.camReady = true;
     }
-    if (this.keysHeld.size > 0) {
+    if (this.following) {
+      const i = f.flagship;
+      const pt = this.lerpPos(i, (now - this.currAt) / f.tickMs);
+      this.cam.x = pt[0]!;
+      this.cam.y = pt[1]!;
+    } else if (this.keysHeld.size > 0) {
       const step = (KEY_PAN_SPEED * deltaMS) / 1000;
       const k = this.keysHeld;
       const dx = (k.has("left") ? step : 0) - (k.has("right") ? step : 0);
@@ -363,15 +396,11 @@ export class BattleRenderer {
 
     // Ships, interpolated between the previous and current frame.
     const t = Math.min(1, (now - this.currAt) / f.tickMs);
-    const p = this.prev;
     if (this.interp.length < f.count * 2) this.interp = new Float32Array(Math.max(f.count * 2, this.interp.length * 2));
     for (let i = f.count; i < this.sprites.length; i++) this.sprites[i]!.visible = false;
     for (let i = 0; i < f.count; i++) {
-      let x = f.pos[i * 4]!, y = f.pos[i * 4 + 1]!;
-      if (p && i < p.count && p.alive[i]) {
-        x = p.pos[i * 4]! + (x - p.pos[i * 4]!) * t;
-        y = p.pos[i * 4 + 1]! + (y - p.pos[i * 4 + 1]!) * t;
-      }
+      const pt = this.lerpPos(i, t);
+      const x = pt[0]!, y = pt[1]!;
       this.interp[i * 2] = x;
       this.interp[i * 2 + 1] = y;
 
@@ -410,6 +439,26 @@ export class BattleRenderer {
     }
 
     this.drawMinimap(f);
+  }
+
+  private readonly lerpOut = [0, 0];
+
+  /**
+   * Ship i's position a fraction t (clamped to 1) of the way from the previous frame to the
+   * current one. Returns a shared buffer, overwritten by the next call.
+   */
+  private lerpPos(i: number, t: number): number[] {
+    const f = this.curr!, p = this.prev, out = this.lerpOut;
+    const x = f.pos[i * 4]!, y = f.pos[i * 4 + 1]!;
+    if (!p || i >= p.count || !p.alive[i]) {
+      out[0] = x;
+      out[1] = y;
+    } else {
+      const k = Math.min(1, t);
+      out[0] = p.pos[i * 4]! + (x - p.pos[i * 4]!) * k;
+      out[1] = p.pos[i * 4 + 1]! + (y - p.pos[i * 4 + 1]!) * k;
+    }
+    return out;
   }
 
   /** The player's target point: a reticle of constant screen size with a slow pulse. */

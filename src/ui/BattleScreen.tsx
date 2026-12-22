@@ -49,6 +49,25 @@ interface Hud {
 /** Arena size: centre to vertex, in world units (ships are ~5-30 units long). */
 const ARENA_RADIUS = 3000;
 
+/**
+ * Flagship steering: the cursor in a circle around the screen centre (where the flagship is) taking
+ * up this share of the screen holds the flagship still; outside it, the flagship heads for the cursor.
+ */
+const DEAD_ZONE_SHARE = 0.2;
+/** Steering directions are rounded to this many around the circle, sent as integers. */
+const STEER_DIRECTIONS = 256;
+const STEER_LENGTH = 1000;
+
+/** The steering for a cursor at (x, y) on a w × h screen: a direction as integers, or (0, 0) to hold still. */
+function steerFor(x: number, y: number, w: number, h: number): [number, number] {
+  const dx = x - w / 2, dy = y - h / 2;
+  const deadZone = (DEAD_ZONE_SHARE * w * h) / Math.PI; // radius squared
+  if (dx * dx + dy * dy <= deadZone) return [0, 0];
+  const step = (2 * Math.PI) / STEER_DIRECTIONS;
+  const a = Math.round(Math.atan2(dy, dx) / step) * step;
+  return [Math.round(Math.cos(a) * STEER_LENGTH), Math.round(Math.sin(a) * STEER_LENGTH)];
+}
+
 /** A press that moves less than this (screen px) is a click, not a pan. */
 const CLICK_SLOP_PX = 6;
 
@@ -125,6 +144,16 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   /** Where a pan press started, and whether it has moved far enough to stop counting as a click. */
   const pressRef = useRef<{ start: Point; moved: boolean } | null>(null);
   const pinchRef = useRef<{ dist: number; mid: Point } | null>(null);
+  /** The cursor, in host pixels, or null when it's off the window. Steers the flagship. */
+  const cursorRef = useRef<Point | null>(null);
+
+  /** Steers the flagship from the cursor, while the camera follows it; otherwise holds it still. */
+  const updateSteer = useCallback(() => {
+    const r = rendererRef.current, client = clientRef.current, host = hostRef.current, c = cursorRef.current;
+    if (!r || !client || !host) return;
+    if (!c || !r.following) return client.steer(0, 0);
+    client.steer(...steerFor(c.x, c.y, host.clientWidth, host.clientHeight));
+  }, []);
 
   const setHud = useCallback((next: Hud) => {
     hudRef.current = next;
@@ -147,6 +176,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
       client = new BattleClient(makeSetup(fleet), (frame) => {
         frameRef.current = frame;
         r.setFrame(frame);
+        updateSteer(); // whether the camera follows the flagship can change with any frame
         const next = toHud(frame);
         const prev = hudRef.current;
         // Ship counts change constantly in battle: refresh them at most 4x a second.
@@ -195,8 +225,8 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
 
-  // Drag (or the right/middle mouse button) moves the map; a click sets the target point. Two
-  // fingers pinch-zoom.
+  // Drag (or the right/middle mouse button) moves the map when the camera is free; a click sets
+  // the target point. Two fingers pinch-zoom.
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!rendererRef.current) return;
     const s = local(e, e.currentTarget);
@@ -269,7 +299,41 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     if (r && p) r.centerOn(p.x, p.y);
   };
 
-  // Keyboard: WASD / arrows move the map.
+  // The cursor steers the flagship wherever it is on the window, HUD included.
+  useEffect(() => {
+    const onMove = (e: globalThis.PointerEvent) => {
+      const host = hostRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      cursorRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      updateSteer();
+    };
+    const onLost = () => {
+      cursorRef.current = null;
+      updateSteer();
+    };
+    // A finger lifted, or the mouse left the window: hold still.
+    const onUp = (e: globalThis.PointerEvent) => {
+      if (e.pointerType === "touch") onLost();
+    };
+    const onOut = (e: MouseEvent) => {
+      if (!e.relatedTarget) onLost();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onLost);
+    window.addEventListener("mouseout", onOut);
+    window.addEventListener("blur", onLost);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onLost);
+      window.removeEventListener("mouseout", onOut);
+      window.removeEventListener("blur", onLost);
+    };
+  }, [updateSteer]);
+
+  // Keyboard: WASD / arrows move the map (when the camera isn't following the flagship).
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return; // the speed slider has its own arrow keys
@@ -370,7 +434,13 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         onPointerMove={onMinimapPointer}
       />
 
-      {approaching && fleetEmpty && <p className="battle-hint">// your fleet is empty: your flagship fights alone. add ships at the construction facility.</p>}
+      {approaching && (
+        <p className="battle-hint">
+          {fleetEmpty
+            ? "// your fleet is empty: your flagship fights alone. move the cursor away from it to fly."
+            : "// move the cursor away from your flagship to fly toward it; bring it back near to hold still."}
+        </p>
+      )}
 
       {confirmYield && (
         <TerminalDialog

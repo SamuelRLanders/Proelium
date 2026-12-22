@@ -5,6 +5,8 @@ import type { Frame, ToWorker } from "./protocol";
 export class BattleClient {
   private readonly worker: Worker;
   private seq = 0;
+  private steerX = 0;
+  private steerY = 0;
 
   constructor(setup: WorldSetup, onFrame: (frame: Frame) => void) {
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
@@ -17,6 +19,14 @@ export class BattleClient {
     const seq = ++this.seq;
     this.send({ type: "target", seq, point });
     return seq;
+  }
+
+  /** Steers the flagship toward (dx, dy); (0, 0) holds it still. Repeats of the same value aren't sent. */
+  steer(dx: number, dy: number): void {
+    if (dx === this.steerX && dy === this.steerY) return;
+    this.steerX = dx;
+    this.steerY = dy;
+    this.send({ type: "steer", dx, dy });
   }
 
   /** During battle, gives up: the enemy wins. */
