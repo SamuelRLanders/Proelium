@@ -1,6 +1,6 @@
 # Proelium master design document
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 This is the single source of truth for what Proelium is and how it plays. When a design decision is made or changed, update this file in the same change: edit the relevant section, add a row to the [decision log](#decision-log) saying what it replaced and why, move settled questions out of [open questions](#open-questions-and-benched-ideas), and bump the date above. [CLAUDE.md](../CLAUDE.md) covers code and technical decisions; this file covers the game.
 
@@ -558,6 +558,7 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Phase advance (stricter) | The phase advances when no connected ship is in any hex held when the phase began. | No ship in a hex it held last phase (which a swap between held hexes satisfied). | Closes the swap loophole. Kept under review: see open questions. |
 | Flagship recovery | 10 s after it's destroyed, the flagship can recover at the centre of any hex where the player still has ships, their choice. With no ships left, it recovers alone in the nearest empty hex to where it fell. | Open question: anywhere, or only in or next to hexes held. | Gives the loser a real choice about which fleets stay connected, without letting the flagship jump somewhere new. |
 | Battles elsewhere (prototype) | Battles in other connected hexes show as a warning in the HUD; the player flies there or lets them play out. Battles in cut-off hexes aren't shown. | Undefined in code. | Cut-off fleets have lost communication. |
+| Map view (prototype) | A map over the battle (M or `map()`) shows the hexes where the player has ships, contact, battles, the hexes the phase rule wants left, and moves on their way. Opening it pauses the game; closing it resumes unless it was paused before. Moves and flagship recovery are ordered from it. | Undefined. | Strategic decisions need time to think; the battle view stays for flying. |
 | No flagship, no contact | While the flagship is lost, no hex is connected: every order to a hex is ignored and the phase can't advance. | Undefined. | Connection is measured from the flagship's hex, so without one there is nothing to measure from. |
 
 ## Open questions and benched ideas

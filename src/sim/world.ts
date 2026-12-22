@@ -116,6 +116,8 @@ export interface HexSummary {
   connected: boolean;
   /** The player's ships here by class, in FLEET_CLASS_IDS order (not the flagship); null when cut off. */
   ships: number[] | null;
+  /** How many of the player's ships here are on their way out through each edge (0-5); null when cut off. */
+  outbound: number[] | null;
   /** Enemy ships here; null when cut off. */
   enemies: number | null;
   /** A battle is on here (only known when connected). */
@@ -283,18 +285,22 @@ export class World {
       const at = this.coords[h]!;
       const connected = this.isConnected(at);
       let ships: number[] | null = null;
+      let outbound: number[] | null = null;
       if (connected) {
         ships = FLEET_CLASS_IDS.map(() => 0);
+        outbound = [0, 0, 0, 0, 0, 0];
         for (let i = 0; i < hex.count; i++) {
           if (!hex.alive[i] || hex.team[i] !== p) continue;
           const k = FLEET_CLASS_IDS.indexOf(SHIP_CLASS_IDS[hex.cls[i]!] as FleetClassId);
           if (k >= 0) ships[k]!++;
+          if (hex.exitEdge[i]! >= 0) outbound[hex.exitEdge[i]!]!++;
         }
       }
       hexes.push({
         at: { q: at.q, r: at.r },
         connected,
         ships,
+        outbound,
         enemies: connected ? hex.aliveCount[1 - p]! : null,
         battle: connected && hex.battle,
         flagship: hex.flagship[p] >= 0,

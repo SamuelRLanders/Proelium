@@ -259,7 +259,7 @@ describe("World", () => {
       const w = new World(ambush([{ at: EAST, ships: [fighterAt(600, 600)] }]));
       untilLost(w);
       expect(w.isConnected(EAST)).toBe(false); // no flagship, no contact
-      expect(w.summary().hexes).toEqual([{ at: EAST, connected: false, ships: null, enemies: null, battle: false, flagship: false }]);
+      expect(w.summary().hexes).toEqual([{ at: EAST, connected: false, ships: null, outbound: null, enemies: null, battle: false, flagship: false }]);
       const lost = w.flagshipLostTick;
       expect(w.summary().recoverIn).toBe(lost + RECOVERY_TICKS - w.tick);
 
@@ -300,13 +300,13 @@ describe("World", () => {
 
   it("summarizes the hexes the player holds", () => {
     const s = setup({ ships: [{ at: EAST, ships: [fighterAt(600, 600), { team: ENEMY, classId: "rammer", x: 700, y: 600 }] }] });
-    const sum = run(s, [], 1).summary();
+    const sum = run(s, [{ to: "world", kind: "move", tick: 0, player: PLAYER, from: HOME, dest: EAST, ships: { rammer: 4 } }], 1).summary();
     expect(sum.phase).toBe(1);
     expect(sum.recoverIn).toBe(-1);
     expect(sum.phaseHexes).toEqual([HOME, EAST]);
     expect(sum.hexes).toEqual([
-      { at: HOME, connected: true, ships: [30, 10], enemies: 0, battle: false, flagship: true },
-      { at: EAST, connected: true, ships: [1, 0], enemies: 1, battle: true, flagship: false },
+      { at: HOME, connected: true, ships: [30, 10], outbound: [4, 0, 0, 0, 0, 0], enemies: 0, battle: false, flagship: true },
+      { at: EAST, connected: true, ships: [1, 0], outbound: [0, 0, 0, 0, 0, 0], enemies: 1, battle: true, flagship: false },
     ]);
   });
 

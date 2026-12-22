@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from "rea
 import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER } from "../sim/hexSim";
 import { sameHex, type HexCoord } from "../sim/map";
-import type { WorldSetup } from "../sim/world";
+import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
+import { MapView } from "./MapView";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
 import { fleetCost, type Fleet } from "../sim/fleet";
@@ -151,6 +152,11 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
   const [paused, setPausedState] = useState(false);
   const pausedRef = useRef(false);
   const intentsRef = useRef<Intents>({});
+  /** The open map shows the world as it was when it opened (the game is paused meanwhile). */
+  const [map, setMap] = useState<{ summary: WorldSummary; shown: HexCoord } | null>(null);
+  const mapOpenRef = useRef(false);
+  /** Whether the game was already paused when the map opened: if so, closing it doesn't resume. */
+  const pausedBeforeMapRef = useRef(false);
 
   /** Pointers currently down on the battlefield, in host pixels (two of them = pinch). */
   const pointersRef = useRef(new Map<number, Point>());
@@ -206,10 +212,8 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
     showOrders();
   }, [showOrders]);
 
-  const togglePause = useCallback(() => {
-    const f = frameRef.current;
-    if (!f) return;
-    const next = !pausedRef.current;
+  const setPaused = useCallback((next: boolean) => {
+    if (!frameRef.current || next === pausedRef.current) return;
     pausedRef.current = next;
     clientRef.current?.setPaused(next);
     // Paused, the camera is free to look around; resumed, it snaps back to the flagship.
@@ -217,6 +221,24 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
     updateSteer();
     setPausedState(next);
   }, [updateSteer]);
+
+  const togglePause = useCallback(() => setPaused(!pausedRef.current), [setPaused]);
+
+  /** Opens the map, pausing the game, or closes it, resuming unless it was paused before. */
+  const toggleMap = useCallback(() => {
+    const f = frameRef.current;
+    if (!f) return;
+    if (mapOpenRef.current) {
+      mapOpenRef.current = false;
+      setMap(null);
+      if (!pausedBeforeMapRef.current) setPaused(false);
+    } else {
+      mapOpenRef.current = true;
+      pausedBeforeMapRef.current = pausedRef.current;
+      setPaused(true);
+      setMap({ summary: f.world, shown: f.hex });
+    }
+  }, [setPaused]);
 
   // Start the renderer, then the sim worker. Cleans up both on unmount.
   useEffect(() => {
@@ -397,6 +419,18 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return; // the speed slider has its own arrow keys
+      if ((e.key === "m" || e.key === "M") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        toggleMap();
+        return;
+      }
+      if (mapOpenRef.current) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          toggleMap();
+        }
+        return; // the map takes no other keys
+      }
       // Space pauses, unless a focused button would take it as a press.
       if (e.code === "Space") {
         if (e.target instanceof HTMLElement && e.target.closest("button, textarea, select")) return;
@@ -425,10 +459,12 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [togglePause]);
+  }, [togglePause, toggleMap]);
 
   const fleetEmpty = fleetCost(fleet) === 0;
   const recover = (at: HexCoord) => clientRef.current?.recover(at);
+  const move = (from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]) => clientRef.current?.move(from, dest, ships);
+  const recall = (from: HexCoord) => clientRef.current?.recall(from);
 
   return (
     <div className="battle">
@@ -477,6 +513,9 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
             {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
           </div>
           <div className="battle-action">
+            <button type="button" className="code-btn" onClick={toggleMap} title="Open the map (M); the game pauses">
+              map()
+            </button>
             <button type="button" className="code-btn" onClick={togglePause} title={paused ? "Resume (Space)" : "Pause (Space)"} aria-pressed={paused}>
               {paused ? "resume()" : "pause()"}
             </button>
@@ -535,10 +574,13 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
       ) : hud?.early && (
         <p className="battle-hint">
           {fleetEmpty ? "// your fleet is empty: your flagship flies alone. " : ""}
-          // move the cursor away from your flagship to fly toward it; bring it back near to hold still. fly into an edge to cross into the next hex.
+          // move the cursor away from your flagship to fly toward it; bring it back near to hold still. fly into an edge to cross into the next hex. M opens the map.
         </p>
       )}
 
+      {map && (
+        <MapView summary={map.summary} shown={map.shown} onMove={move} onRecall={recall} onRecover={recover} onClose={toggleMap} />
+      )}
     </div>
   );
 }

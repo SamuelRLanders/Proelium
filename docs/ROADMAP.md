@@ -70,7 +70,7 @@ The big structural step: many hexes, an event-driven world sim, and the phase rh
 - [ ] At each phase change, place a simple set of bot fleets nearby. *Deferred: bots are out of play while the map system is judged; the code is in [src/sim/bots.ts](../src/sim/bots.ts).*
 - [x] Battles in other hexes keep running; the player gets a warning and can fly there.
 - [x] Battle outcomes: the winner holds the hex (there's nothing to take until Milestone 3). Retreat by flying out. After a loss, the player chooses where the flagship recovers: any hex where they have ships, 10 s after it fell; with none, it recovers alone in the nearest empty hex.
-- [ ] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; the worker sends summaries for the rest.
+- [x] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; frames carry a world summary for the rest. Opening the map pauses the game.
 - [ ] Replace the home star system screen with the map. Remove the legacy base and fleet editor.
 
 **Question:** does the phase rhythm work? Moving the whole fleet, new bots arriving, choosing where to go next.

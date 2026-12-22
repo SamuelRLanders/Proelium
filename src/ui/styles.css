@@ -796,6 +796,74 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
   cursor: pointer;
 }
 .battle-speed-value { min-width: 2.6em; font-size: 0.8rem; text-align: right; }
+/* The strategic map, over the battle. */
+.world-map {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  background: rgba(22, 0, 3, 0.72);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  font-family: var(--mono);
+  animation: fade-in 200ms var(--ease);
+}
+.world-map-svg { flex: 1; min-width: 0; height: 100%; }
+.world-map-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: min(300px, 40vw);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: var(--white);
+}
+.world-map-title { font-size: 0.92rem; color: rgba(255, 255, 255, 0.92); }
+.world-map-section { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.8rem; }
+.world-map-count { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; }
+.world-map-count > span:first-child { width: 5.5em; }
+.world-map-count input {
+  width: 4.5em;
+  padding: 0.15rem 0.35rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  color: var(--white);
+  font: 0.82rem var(--mono);
+}
+.world-map-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.world-map-actions .code-btn:disabled { opacity: 0.4; cursor: default; }
+.world-map-log { display: flex; flex-direction: column; gap: 0.2rem; margin-top: 0.8rem; }
+
+.map-hex { fill: transparent; stroke: rgba(255, 255, 255, 0.12); stroke-width: 0.02; cursor: pointer; }
+.map-hex.held { fill: rgba(255, 255, 255, 0.07); stroke: rgba(255, 255, 255, 0.55); }
+.map-hex.cut { fill: rgba(255, 255, 255, 0.03); stroke: rgba(255, 255, 255, 0.35); stroke-dasharray: 0.06 0.05; }
+.map-hex.option { stroke: rgba(134, 164, 255, 0.55); }
+.map-hex.option:hover { fill: rgba(134, 164, 255, 0.1); }
+.map-hex.dest { fill: rgba(134, 164, 255, 0.18); stroke: var(--code-blue); stroke-width: 0.04; }
+.map-hex.selected { stroke: var(--white); stroke-width: 0.05; }
+.map-hex-phase { fill: none; stroke: rgba(255, 255, 255, 0.4); stroke-width: 0.02; stroke-dasharray: 0.02 0.05; pointer-events: none; }
+.world-map-svg text { text-anchor: middle; dominant-baseline: middle; pointer-events: none; font-family: var(--mono); }
+.map-coord { font-size: 0.16px; fill: var(--term-muted); }
+.map-count { font-size: 0.3px; fill: var(--white); }
+.map-enemy { font-size: 0.2px; fill: var(--enemy); }
+.map-battle { fill: var(--white); }
+.map-cut { font-size: 0.17px; fill: var(--term-muted); }
+.map-move line { stroke: var(--code-blue); stroke-width: 0.03; }
+.map-move polygon { fill: var(--code-blue); }
+.map-move text { font-size: 0.16px; fill: var(--code-blue); }
+
+@media (max-width: 640px) {
+  .world-map { flex-direction: column; }
+  .world-map-svg { height: auto; flex: 1; min-height: 0; }
+  .world-map-panel { width: auto; max-height: 45%; }
+}
+
 .battle-warning { font-size: 0.78rem; color: var(--white); }
 
 .battle-lost {
