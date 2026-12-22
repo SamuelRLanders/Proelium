@@ -82,6 +82,12 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "refine":
       world?.queue({ to: msg.at, kind: "refine", tick: world.tick, player: PLAYER, material: msg.material });
       break;
+    case "build":
+      world?.queue({ to: "world", kind: "build", tick: world.tick, player: PLAYER, classId: msg.classId });
+      break;
+    case "debugBots":
+      world?.queue({ to: "world", kind: "debugBots", tick: world.tick, player: PLAYER, at: msg.at, points: msg.points });
+      break;
     case "recover":
       world?.queue({ to: "world", kind: "recover", tick: world.tick, player: PLAYER, at: msg.at });
       break;

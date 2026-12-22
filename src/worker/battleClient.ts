@@ -1,4 +1,5 @@
 import type { HexCoord } from "../sim/map";
+import type { FleetClassId } from "../sim/shipClasses";
 import type { MoveCommand, WorldSetup } from "../sim/world";
 import type { Frame, ToWorker } from "./protocol";
 
@@ -45,6 +46,16 @@ export class BattleClient {
   /** Cancels the moves ordered in hex `from`. */
   recall(from: HexCoord): void {
     this.send({ type: "recall", from });
+  }
+
+  /** Builds a ship next to the flagship. */
+  build(classId: FleetClassId): void {
+    this.send({ type: "build", classId });
+  }
+
+  /** Debug: drops a random bot fleet worth `points` into hex `at`. */
+  debugBots(at: HexCoord, points: number): void {
+    this.send({ type: "debugBots", at, points });
   }
 
   /** Sets what the player's refineries in hex `at` make (an index into MATERIALS). */

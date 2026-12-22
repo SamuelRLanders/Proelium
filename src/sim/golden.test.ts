@@ -65,7 +65,7 @@ function moves(name: string, seed: number): Scenario {
     steer(400, 1, 0),
     steer(900, 0, 0),
   ];
-  return { name, setup: { seed, radius: 1000, playerFleet: defaultFleet() }, inputs, untilBattleEnds: false };
+  return { name, setup: { seed, radius: 1000, playerFleet: defaultFleet(), moveEnergy: 0 }, inputs, untilBattleEnds: false };
 }
 
 /**

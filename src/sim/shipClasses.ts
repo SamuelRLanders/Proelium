@@ -1,3 +1,5 @@
+import type { Material } from "./bodies";
+
 /**
  * The record of ship classes: everything the sim needs to know about each hull.
  * Units: distances in world units, time in seconds (the sim converts to ticks), health and
@@ -53,6 +55,10 @@ export interface ShipClass {
   charge?: number;
   /** Charging docks: how many ships it charges at once, charge given per second to each, and energy per unit of charge. */
   dock?: { berths: number; rate: number; energyPerCharge: number };
+  /** What building one costs: energy and refined materials. None for the flagship, which isn't built. */
+  buildCost?: { energy?: number } & Partial<Record<Material, number>>;
+  /** How heavy it is to move between hexes: a move costs MOVE_ENERGY (world.ts) energy per unit. */
+  mass: number;
 }
 
 export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
@@ -67,6 +73,7 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 2.5,
     radius: 15,
     attack: { kind: "laser", damage: 6, range: 240, cooldown: 0.4 },
+    mass: 0,
   },
   fighter: {
     id: "fighter",
@@ -79,6 +86,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 2.4,
     radius: 7,
     attack: { kind: "laser", damage: 4, range: 180, cooldown: 0.5 },
+    buildCost: { metals: 20, energy: 30 },
+    mass: 1,
     charge: 180,
   },
   rammer: {
@@ -92,6 +101,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 3.2,
     radius: 9,
     attack: { kind: "ram", damage: 16, selfDamage: 5, cooldown: 1 },
+    buildCost: { metals: 30, energy: 40 },
+    mass: 1,
     charge: 150,
   },
   solarHarvester: {
@@ -105,6 +116,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 1,
     radius: 12,
     attack: { kind: "none" },
+    buildCost: { metals: 40, energy: 40 },
+    mass: 3,
     harvest: { from: "star", rate: 4 },
     charge: 300,
   },
@@ -119,6 +132,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 0.8,
     radius: 14,
     attack: { kind: "none" },
+    buildCost: { metals: 50, energy: 20 },
+    mass: 4,
     storage: { of: "energy", capacity: 2000 },
     charge: 300,
   },
@@ -133,6 +148,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 0.8,
     radius: 16,
     attack: { kind: "none" },
+    buildCost: { metals: 60, energy: 60 },
+    mass: 3,
     charge: 400,
     dock: { berths: 3, rate: 10, energyPerCharge: 0.25 },
   },
@@ -147,6 +164,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 1,
     radius: 12,
     attack: { kind: "none" },
+    buildCost: { metals: 40, energy: 40 },
+    mass: 3,
     harvest: { from: "planet", rate: 2 },
     charge: 300,
   },
@@ -161,6 +180,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 0.8,
     radius: 14,
     attack: { kind: "none" },
+    buildCost: { metals: 50, energy: 20 },
+    mass: 4,
     storage: { of: "materials", capacity: 1000 },
     charge: 300,
   },
@@ -175,6 +196,8 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 0.8,
     radius: 15,
     attack: { kind: "none" },
+    buildCost: { metals: 70, energy: 50 },
+    mass: 4,
     refine: { rate: 3 },
     charge: 300,
   },

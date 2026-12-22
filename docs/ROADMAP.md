@@ -86,8 +86,8 @@ The nomadic loop: harvest, build, run dry, move on.
 - [x] Celestial bodies in hexes (planets with material mixes, stars), which deplete over time ([src/sim/bodies.ts](../src/sim/bodies.ts)). Generated per hex from the seed; the world keeps them between visits. (Depletion arrives with harvesters.)
 - [x] Material harvester, material depot, basic refinery (raw mix → one chosen category), solar harvester and solar depot. Harvesters circle the nearest body and fill depots in their hex; stores travel with their depot. The refine target is chosen per hex on the map.
 - [x] Five material categories with their behaviors: volatile depots explode when hit, radioactives decay, biomass grows in charged containment, exotics reduce drain. *Volatile depots explode when destroyed; exotics' drain reduction waits for upgrades (decision log).*
-- [ ] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.
-- [ ] Building ships for materials + energy; a new ship appears where there's room near the flagship. Move costs scaled by fleet size, paid when the move is ordered.
+- [x] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.
+- [x] Building ships for materials + energy; a new ship appears where there's room near the flagship. Move costs scaled by fleet size, paid when the move is ordered. *Building is instant (the `build()` panel, B); moves cost 5 energy per unit of ship mass; a debug action on the map drops a bot fleet into a hex.*
 - [ ] **Saving and loading:** a `SaveStore` interface (IndexedDB in the browser), a versioned save format, and export/import to a file. An endless game needs this before longer playtests.
 - [ ] **Performance check:** profile many busy hexes at once. Decide whether quiet hexes need the formula-based economy yet (see below).
 

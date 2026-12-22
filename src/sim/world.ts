@@ -1,11 +1,13 @@
 import { EDGE_NORMALS, makeArena } from "./arena";
 import { generateBodies, MATERIAL_COUNT, MATERIALS, type Body, type Material } from "./bodies";
 import { TICK_RATE } from "./constants";
+import { botEntry, botFleet } from "./bots";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
-import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
+import { CLASS_INDEX, fleetFormation, HexSim, MAX_DOCKS, PLAYER, type Input, type ShipPlacement } from "./hexSim";
 import { coordKey, edgeToward, hexSeed, neighbor, ring, type HexCoord } from "./map";
 import type { Programs } from "./programs";
 import { ShipRegistry } from "./registry";
+import { Rng } from "./rng";
 import { FLEET_CLASS_IDS, SHIP_CLASS_IDS, SHIP_CLASSES, type FleetClassId } from "./shipClasses";
 
 export type { HexCoord } from "./map";
@@ -86,8 +88,34 @@ export interface RecoverCommand {
   at: HexCoord;
 }
 
+/**
+ * Builds a ship of class `classId` next to the player's flagship, paid for (BuildCost in
+ * shipClasses.ts) from the depots connected to it. Refused if they can't afford it, if the class
+ * isn't unlocked yet, or for a charging dock when the hex already has MAX_DOCKS.
+ */
+export interface BuildCommand {
+  to: "world";
+  kind: "build";
+  tick: number;
+  player: number;
+  classId: FleetClassId;
+}
+
+/**
+ * Debug: drops a random bot fleet worth `points` into hex `at`, flying in through one of its
+ * edges. Bots aren't in play yet (DESIGN.md); this is for trying battles.
+ */
+export interface DebugBotsCommand {
+  to: "world";
+  kind: "debugBots";
+  tick: number;
+  player: number;
+  at: HexCoord;
+  points: number;
+}
+
 /** Inputs the world handles itself, addressed `to: "world"`. */
-export type WorldCommand = SteerCommand | MoveCommand | RecallCommand | RecoverCommand;
+export type WorldCommand = SteerCommand | MoveCommand | RecallCommand | RecoverCommand | BuildCommand | DebugBotsCommand;
 
 /** Every input the sim takes, each scheduled for a tick and addressed to the world or a hex. */
 export type ScheduledInput = WorldCommand | HexInput;
@@ -104,6 +132,8 @@ export interface WorldSetup {
   ships?: { at: HexCoord; ships: ShipPlacement[] }[];
   /** Resources the player starts with, in their depots at home (as much as fits). */
   stores?: Cost;
+  /** Energy a move costs per unit of ship mass; MOVE_ENERGY unless set (tests set 0 for free moves). */
+  moveEnergy?: number;
 }
 
 /** An amount of resources: energy and refined materials. */
@@ -111,6 +141,12 @@ export type Cost = { energy?: number } & Partial<Record<Material, number>>;
 
 /** What a new game starts with in its depots (see DESIGN.md: Milestone 3, starting kit). */
 export const STARTING_STORES: Cost = { energy: 1000, metals: 300 };
+
+/** Energy a move costs per unit of mass of each ship sent (a fighter is 1, a depot 4). */
+export const MOVE_ENERGY = 5;
+
+/** Classes that can't be built until discovered (DESIGN.md: Milestone 3, rammers). */
+export const LOCKED_AT_START: readonly FleetClassId[] = ["rammer"];
 
 /** The hex the player starts in. */
 export const HOME: HexCoord = { q: 0, r: 0 };
@@ -165,6 +201,10 @@ export interface WorldSummary {
   known: KnownHex[];
   /** What the player can spend: everything in depots in contact with the flagship. */
   stores: Stores;
+  /** Every class that can be built, with why it can't be built now (see `cantBuild`), or null if it can. */
+  build: Partial<Record<FleetClassId, string | null>>;
+  /** Energy a move costs per unit of ship mass. */
+  moveEnergy: number;
 }
 
 /** Resources in depots. */
@@ -216,6 +256,12 @@ export class World {
   flagshipLostTick = -1;
   /** The hex the player's flagship was last in (where it fell, while it's lost). */
   flagshipAt: HexCoord = HOME;
+  /** Energy a move costs per unit of mass (see MOVE_ENERGY). */
+  readonly moveEnergy: number;
+  /** The classes each side can build. */
+  readonly unlocked: [Set<FleetClassId>, Set<FleetClassId>];
+  /** How many ships each side has built, for spreading them around the flagship. */
+  private built: [number, number] = [0, 0];
 
   /** Keys of the hexes whose player ships are connected to the flagship. */
   private connected = new Set<string>();
@@ -234,6 +280,9 @@ export class World {
     this.seed = setup.seed >>> 0;
     this.radius = setup.radius;
     this.programs = setup.programs;
+    this.moveEnergy = Math.max(0, setup.moveEnergy ?? MOVE_ENERGY);
+    const buildable = () => new Set(FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].buildCost && !LOCKED_AT_START.includes(id)));
+    this.unlocked = [buildable(), buildable()];
     const arena = makeArena(this.radius);
     const fleet = parseFleet(setup.playerFleet) ?? emptyFleet();
     const placed = new Map<string, { at: HexCoord; ships: ShipPlacement[] }>();
@@ -538,6 +587,8 @@ export class World {
       phaseHexes: this.phaseHexes.map((at) => ({ q: at.q, r: at.r })),
       recoverIn: lost < 0 ? -1 : Math.max(0, lost + RECOVERY_TICKS - this.tick),
       stores: this.stores(p),
+      build: Object.fromEntries(FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].buildCost).map((id) => [id, this.cantBuild(p, id)])),
+      moveEnergy: this.moveEnergy,
       known: [...this.contents.values()].map(({ at, bodies }) => ({
         at: { q: at.q, r: at.r },
         bodies: bodies.map(({ id, kind, type, amount, total, mix }) => ({ id, kind, type, amount, total, mix: [...mix] })),
@@ -631,6 +682,21 @@ export class World {
         this.trackFlagship();
         return true;
       }
+      case "build":
+        return this.build(p, c.classId);
+      case "debugBots": {
+        if (!c.at || !Number.isFinite(c.points) || c.points <= 0) return false;
+        const rng = new Rng(hexSeed(this.seed ^ 0x2545f491, c.at, this.tick));
+        const ships = botEntry(rng, makeArena(this.radius), botFleet(rng, Math.min(c.points, 500)));
+        const hex = this.hexAt(c.at);
+        if (!hex) {
+          this.openHex(c.at, this.tick + 1, ships);
+          return true;
+        }
+        let any = false;
+        for (const s of ships) if (hex.spawn(s.team, s.classId, s.x, s.y) >= 0) any = true;
+        return any;
+      }
       case "recall": {
         const hex = this.isConnected(c.from) ? this.hexAt(c.from) : undefined;
         if (!hex) return false;
@@ -643,14 +709,74 @@ export class World {
     }
   }
 
-  /** Sends ships from one hex to a neighbouring one (see MoveCommand). Returns whether any were sent. */
+  /** Why the player can't build a ship of this class now, or null if they can (see BuildCommand). */
+  cantBuild(p: 0 | 1, id: FleetClassId): string | null {
+    const cost = SHIP_CLASSES[id]?.buildCost;
+    if (!cost) return "can't be built";
+    if (!this.unlocked[p].has(id)) return "not discovered";
+    const hex = this.flagshipHex(p);
+    if (!hex) return "no flagship";
+    if (id === "chargingDock" && this.countIn(hex, p, id) >= MAX_DOCKS) return `at most ${MAX_DOCKS} per hex`;
+    if (!this.canAfford(p, this.coordOf(hex), cost)) return "can't afford";
+    return null;
+  }
+
+  /** Builds a ship next to the flagship (see BuildCommand). Returns whether it was built. */
+  private build(p: 0 | 1, id: FleetClassId): boolean {
+    if (typeof id !== "string" || !FLEET_CLASS_IDS.includes(id) || this.cantBuild(p, id) !== null) return false;
+    const hex = this.flagshipHex(p)!;
+    const f = hex.flagship[p];
+    // Around the flagship, each new ship a sixth of a turn on from the last, separation does the rest.
+    const k = this.built[p]++;
+    const [nx, ny] = EDGE_NORMALS[k % 6]!;
+    const d = SHIP_CLASSES.flagship.radius + SHIP_CLASSES[id].radius + 20 + 15 * (Math.floor(k / 6) % 4);
+    if (hex.spawn(p, id, hex.x[f]! + nx * d, hex.y[f]! + ny * d) < 0) {
+      this.built[p]--;
+      return false;
+    }
+    this.spend(p, this.coordOf(hex), SHIP_CLASSES[id].buildCost!);
+    return true;
+  }
+
+  private countIn(hex: HexSim, p: 0 | 1, id: FleetClassId): number {
+    const c = CLASS_INDEX[id];
+    let n = 0;
+    for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === p && hex.cls[i] === c) n++;
+    return n;
+  }
+
+  /**
+   * Sends ships from one hex to a neighbouring one (see MoveCommand), paying MOVE_ENERGY per unit
+   * of mass for each ship that wasn't already moving (redirected ones have paid). If the depots
+   * the hex draws on can't pay for them all, none go. Returns whether any were sent.
+   */
   private move(p: 0 | 1, from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): boolean {
+    const picks = this.movePicks(p, from, dest, ships);
+    if (!picks) return false;
+    const { hex, edge, slots } = picks;
+    const cost = this.moveEnergy * slots.reduce((sum, i) => sum + (hex.exitEdge[i]! < 0 ? SHIP_CLASSES[SHIP_CLASS_IDS[hex.cls[i]!]!].mass : 0), 0);
+    if (cost > 0 && !this.spend(p, from, { energy: cost })) return false;
+    let any = false;
+    for (const i of slots) if (hex.sendToEdge(i, edge)) any = true;
+    return any;
+  }
+
+  /** What a move would cost in energy (see `move`), or 0 if it would send nothing. */
+  moveCost(p: 0 | 1, from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): number {
+    const picks = this.movePicks(p, from, dest, ships);
+    if (!picks) return 0;
+    const { hex, slots } = picks;
+    return this.moveEnergy * slots.reduce((sum, i) => sum + (hex.exitEdge[i]! < 0 ? SHIP_CLASSES[SHIP_CLASS_IDS[hex.cls[i]!]!].mass : 0), 0);
+  }
+
+  /** The ships a move would send: per class, the ones nearest the edge not already headed for it. */
+  private movePicks(p: 0 | 1, from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): { hex: HexSim; edge: number; slots: number[] } | undefined {
     const hex = from && dest && this.isConnected(from) ? this.hexAt(from) : undefined;
     const edge = hex ? edgeToward(from, dest) : -1;
-    if (!hex || edge < 0) return false;
+    if (!hex || edge < 0) return undefined;
     const a = hex.arena;
     const [nx, ny] = EDGE_NORMALS[edge]!;
-    let any = false;
+    const slots: number[] = [];
     for (const id of FLEET_CLASS_IDS) {
       const raw = ships === null ? Infinity : ships?.[id] ?? 0;
       const want = typeof raw === "number" && raw > 0 ? Math.floor(raw) : 0;
@@ -663,9 +789,9 @@ export class World {
         pick.push({ i, d: a.apothem - ((hex.x[i]! - a.cx) * nx + (hex.y[i]! - a.cy) * ny) });
       }
       pick.sort((u, v) => u.d - v.d || u.i - v.i);
-      for (const { i } of pick.slice(0, want)) if (hex.sendToEdge(i, edge)) any = true;
+      for (const { i } of pick.slice(0, want)) slots.push(i);
     }
-    return any;
+    return slots.length > 0 ? { hex, edge, slots } : undefined;
   }
 
   /** Starts simulating the hex at `at` from `tick`, with these ships placed in it. */

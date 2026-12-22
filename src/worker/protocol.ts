@@ -1,5 +1,6 @@
 import type { Body } from "../sim/bodies";
 import type { HexCoord } from "../sim/map";
+import type { FleetClassId } from "../sim/shipClasses";
 import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
 
 /** Main thread -> sim worker. */
@@ -14,6 +15,10 @@ export type ToWorker =
   | { type: "recall"; from: HexCoord }
   /** Set what the player's refineries in hex `at` make (an index into MATERIALS). */
   | { type: "refine"; at: HexCoord; material: number }
+  /** Build a ship next to the flagship (see BuildCommand). */
+  | { type: "build"; classId: FleetClassId }
+  /** Debug: drop a random bot fleet worth `points` into hex `at` (see DebugBotsCommand). */
+  | { type: "debugBots"; at: HexCoord; points: number }
   /** Bring the lost flagship back in hex `at` (see RecoverCommand). */
   | { type: "recover"; at: HexCoord }
   /** Mark the enemy ship with this global id (or with null, clear the mark). */

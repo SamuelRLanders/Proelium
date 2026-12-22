@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { PLANET, STAR, type Body } from "./bodies";
 import { emptyFleet, startingFleet } from "./fleet";
-import { CLASS_INDEX, ENEMY, HexSim, PLAYER } from "./hexSim";
-import { HOME, STARTING_STORES, World, type WorldSetup } from "./world";
+import { CLASS_INDEX, ENEMY, HexSim, MAX_DOCKS, PLAYER } from "./hexSim";
+import { SHIP_CLASSES, type FleetClassId } from "./shipClasses";
+import { HOME, MOVE_ENERGY, STARTING_STORES, World, type ScheduledInput, type WorldSetup } from "./world";
 
 const EAST = { q: 1, r: 0 };
 
@@ -65,9 +66,10 @@ describe("solar energy", () => {
     for (let t = 0; t < 30 * 120 && !w.hexAt(EAST); t++) w.step();
     const east = w.hexAt(EAST)!;
     expect(slotsOf(east, "solarDepot")).toHaveLength(1);
-    expect(energyIn(east)).toBe(1000);
+    // The move cost MOVE_ENERGY per unit of the depot's mass, paid from the depot itself.
+    expect(energyIn(east)).toBe(1000 - MOVE_ENERGY * SHIP_CLASSES.solarDepot.mass);
     // It's still in contact (home and east are next to each other), so it still counts.
-    expect(w.stores().energy).toBe(1000);
+    expect(w.stores().energy).toBe(energyIn(east));
   });
 
   it("spends from every connected depot, or from a cut-off hex's own, and never more than there is", () => {
@@ -269,14 +271,83 @@ describe("materials", () => {
   });
 
   it("starts with metals, carries materials between hexes, and spends them", () => {
-    const w = new World(kit({ radius: 600, playerFleet: { ...emptyFleet(), materialDepot: 1 } }));
+    const w = new World(kit({ radius: 600, playerFleet: { ...emptyFleet(), materialDepot: 1 }, moveEnergy: 0 }));
     expect(w.stores().materials).toEqual([300, 0, 0, 0, 0]);
     w.queue({ to: "world", kind: "move", tick: 0, player: PLAYER, from: HOME, dest: EAST, ships: { materialDepot: 1 } });
     for (let t = 0; t < 30 * 120 && !w.hexAt(EAST); t++) w.step();
+    expect(slotsOf(w.hexAt(EAST)!, "materialDepot")).toHaveLength(1);
     expect(w.stores().materials[0]).toBe(300);
     expect(w.spend(PLAYER, HOME, { metals: 400 })).toBe(false);
     expect(w.spend(PLAYER, HOME, { metals: 100, energy: 2000 })).toBe(false); // there's no energy
     expect(w.spend(PLAYER, HOME, { metals: 100 })).toBe(true);
     expect(w.stores().materials[0]).toBe(200);
+  });
+});
+
+describe("spending", () => {
+  const build = (tick: number, classId: FleetClassId): ScheduledInput => ({ to: "world", kind: "build", tick, player: PLAYER, classId });
+  const move = (tick: number, ships: Record<string, number> | null): ScheduledInput =>
+    ({ to: "world", kind: "move", tick, player: PLAYER, from: HOME, dest: EAST, ships });
+
+  it("builds a ship next to the flagship and pays for it", () => {
+    const w = new World(kit());
+    const home = w.hexAt(HOME)!;
+    const before = w.stores();
+    w.queue(build(0, "fighter"));
+    w.step();
+    expect(w.inputLog).toHaveLength(1);
+    const fighters = slotsOf(home, "fighter");
+    expect(fighters).toHaveLength(7);
+    const cost = SHIP_CLASSES.fighter.buildCost!;
+    const after = w.stores();
+    expect(after.energy).toBeCloseTo(before.energy - cost.energy!, 0); // the harvester adds a little meanwhile
+    expect(after.materials[0]).toBeCloseTo(before.materials[0]! - cost.metals!, 6);
+    // Close to the flagship, at full charge.
+    const f = home.flagship[PLAYER];
+    const n = fighters[fighters.length - 1]!;
+    const d = Math.sqrt((home.x[n]! - home.x[f]!) ** 2 + (home.y[n]! - home.y[f]!) ** 2);
+    expect(d).toBeLessThan(80);
+    expect(home.charge[n]).toBeGreaterThan(SHIP_CLASSES.fighter.charge! - 1);
+  });
+
+  it("refuses what isn't discovered, can't be afforded, or would be one dock too many", () => {
+    const w = new World(kit({ stores: { energy: 1000, metals: 70 } }));
+    expect(w.cantBuild(PLAYER, "rammer")).toBe("not discovered");
+    expect(w.cantBuild(PLAYER, "refinery")).toBeNull();
+    w.queue(build(0, "rammer"));
+    w.queue(build(0, "refinery")); // 70 metals: all there is
+    w.queue(build(0, "fighter")); // nothing left to pay with
+    w.step();
+    expect(w.inputLog.map((i) => (i as { classId: string }).classId)).toEqual(["refinery"]);
+    expect(w.cantBuild(PLAYER, "fighter")).toBe("can't afford");
+
+    const rich = new World(kit({ stores: { energy: 2000, metals: 1000 } }));
+    for (let k = 0; k < 3; k++) rich.queue(build(0, "chargingDock"));
+    rich.step();
+    expect(slotsOf(rich.hexAt(HOME)!, "chargingDock")).toHaveLength(MAX_DOCKS);
+    expect(rich.cantBuild(PLAYER, "chargingDock")).toBe(`at most ${MAX_DOCKS} per hex`);
+  });
+
+  it("charges energy for each ship moved, weighted by mass, and refuses moves it can't pay for", () => {
+    const w = new World(kit({ stores: { energy: 50, metals: 0 } }));
+    expect(w.moveCost(PLAYER, HOME, EAST, { fighter: 4 })).toBe(4 * MOVE_ENERGY);
+    expect(w.moveCost(PLAYER, HOME, EAST, null)).toBe(MOVE_ENERGY * (6 + 3 + 4 + 3 + 3 + 4 + 3 + 4));
+    w.queue(move(0, { fighter: 4 }));
+    w.queue(move(0, { refinery: 1, materialDepot: 1 })); // 40 energy, but only 30 left: refused
+    w.step();
+    expect(w.inputLog).toHaveLength(1);
+    expect(w.stores().energy).toBeCloseTo(50 - 4 * MOVE_ENERGY, 0);
+    // Redirecting ships already on their way costs nothing more: of all six fighters, two pay.
+    expect(w.moveCost(PLAYER, HOME, { q: 0, r: -1 }, { fighter: 6 })).toBe(2 * MOVE_ENERGY);
+  });
+
+  it("drops a bot fleet into a hex for debugging", () => {
+    const w = new World(kit({ radius: 600 }));
+    w.queue({ to: "world", kind: "debugBots", tick: 0, player: PLAYER, at: EAST, points: 40 });
+    w.step();
+    w.step();
+    const east = w.hexAt(EAST)!;
+    expect(east.aliveCount[ENEMY]).toBeGreaterThan(0);
+    expect(east.aliveCount[PLAYER]).toBe(0);
   });
 });

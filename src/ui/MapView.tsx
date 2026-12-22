@@ -14,6 +14,8 @@ type Props = {
   onRecall: (from: HexCoord) => void;
   onRecover: (at: HexCoord) => void;
   onRefine: (at: HexCoord, material: number) => void;
+  /** Debug: drop a bot fleet into a hex. */
+  onDebugBots: (at: HexCoord) => void;
   onClose: () => void;
 };
 
@@ -76,7 +78,7 @@ function BodyGlyphs({ bodies, x, y }: { bodies: Pick<Body, "kind" | "amount" | "
  * left, and moves on their way. Select a hex in contact, choose how many of each class go, click a
  * neighbouring hex, and send(). The flagship isn't sent from here: it's flown across.
  */
-export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine, onClose }: Props) {
+export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine, onDebugBots, onClose }: Props) {
   const held = useMemo(() => new Map(summary.hexes.map((h) => [coordKey(h.at), h])), [summary]);
   const flagshipHex = summary.hexes.find((h) => h.flagship);
   const [selected, setSelected] = useState<HexCoord | null>(flagshipHex?.at ?? null);
@@ -159,6 +161,15 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine,
   };
 
   const outbound = sel?.outbound?.reduce((a, b) => a + b, 0) ?? 0;
+  // What sending the chosen ships would cost (ships already on their way pay nothing more, so this can overstate).
+  const moveCost = summary.moveEnergy * FLEET_CLASS_IDS.reduce((sum, id) => sum + SHIP_CLASSES[id].mass * Math.max(0, counts[id] ?? 0), 0);
+  const canPay = moveCost <= summary.stores.energy;
+
+  const dropBots = () => {
+    if (!selected) return;
+    onDebugBots(selected);
+    setLog((l) => [...l, `// debug: a bot fleet flies into ${label(selected)}`]);
+  };
 
   return (
     <div className="world-map" role="dialog" aria-label="Map">
@@ -288,7 +299,9 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine,
                       );
                     })}
                     <span className="battle-note">
-                      {dest ? `// to ${label(dest)}` : "// click a neighbouring hex to send them there"}
+                      {dest
+                        ? `// to ${label(dest)} · costs ${Math.ceil(moveCost).toLocaleString("en-US")} energy${canPay ? "" : " (not enough)"}`
+                        : "// click a neighbouring hex to send them there"}
                     </span>
                   </>
                 )}
@@ -319,7 +332,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine,
                 )}
                 <div className="world-map-actions">
                   {canSendFrom && (
-                    <button type="button" className="code-btn" onClick={send} disabled={!dest}>
+                    <button type="button" className="code-btn" onClick={send} disabled={!dest || !canPay}>
                       send()
                     </button>
                   )}
@@ -338,6 +351,13 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine,
                 </button>
               </div>
             )}
+          </div>
+        )}
+        {selected && (
+          <div className="world-map-actions">
+            <button type="button" className="code-btn" onClick={dropBots} title="Debug: a random bot fleet flies into this hex">
+              debug_bots()
+            </button>
           </div>
         )}
         {!selected && <span className="battle-note">// click a hex to see what's there and what you have in it</span>}

@@ -8,7 +8,8 @@ const EAST = { q: 1, r: 0 };
 const FAR = { q: 3, r: -2 };
 
 /** Small arenas, so the flagship crosses one in a few seconds. */
-const setup = (over: Partial<WorldSetup> = {}): WorldSetup => ({ seed: 5, radius: 600, playerFleet: defaultFleet(), ...over });
+// Moves are free here: these tests are about where ships go, not what moving costs (economy.test.ts).
+const setup = (over: Partial<WorldSetup> = {}): WorldSetup => ({ seed: 5, radius: 600, playerFleet: defaultFleet(), moveEnergy: 0, ...over });
 /** The player's fleet at home, and a lone enemy fighter in a far hex. */
 const withFar = () => setup({ ships: [{ at: FAR, ships: [{ team: ENEMY, classId: "fighter", x: 500, y: 600 }] }] });
 

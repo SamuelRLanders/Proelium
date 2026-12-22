@@ -8,6 +8,7 @@ import { MapView } from "./MapView";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
 import type { Fleet } from "../sim/fleet";
+import { SHIP_CLASSES, type FleetClassId } from "../sim/shipClasses";
 import { BattleClient } from "../worker/battleClient";
 import type { Frame } from "../worker/protocol";
 
@@ -50,6 +51,8 @@ interface Hud {
   depleted: number;
   /** Refined materials the player can spend (MATERIALS order), and raw mix waiting, in whole units. */
   materials: number[];
+  /** Every class that can be built, with why not now, or null if it can. */
+  build: [FleetClassId, string | null][];
   raw: number;
 }
 
@@ -123,7 +126,17 @@ function toHud(frame: Frame, intents: Intents): Hud {
     depleted: w.hexes.reduce((n, h) => n + (h.depleted ?? 0), 0),
     materials: w.stores.materials.map((m) => Math.floor(m)),
     raw: Math.floor(w.stores.raw),
+    build: Object.entries(w.build) as [FleetClassId, string | null][],
   };
+}
+
+/** What a class costs to build, as "20 metals · 30 energy". */
+function describeCost(id: FleetClassId): string {
+  const cost = SHIP_CLASSES[id].buildCost ?? {};
+  return [...MATERIALS.map((m) => [m, cost[m] ?? 0] as const), ["energy", cost.energy ?? 0] as const]
+    .filter(([, n]) => n > 0)
+    .map(([m, n]) => `${n} ${m}`)
+    .join(" · ");
 }
 
 /** Whether two HUD states show the same; with `ignoreAlive`, ship counts and stored energy (which change constantly) don't count. */
@@ -137,6 +150,7 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.phase === b.phase &&
     a.recoverIn === b.recoverIn &&
     a.depleted === b.depleted &&
+    a.build.map(([id, why]) => `${id}:${why}`).join() === b.build.map(([id, why]) => `${id}:${why}`).join() &&
     a.energy[1] === b.energy[1] &&
     a.battles.join(" ") === b.battles.join(" ") &&
     a.holds.map(hexLabel).join(" ") === b.holds.map(hexLabel).join(" ") &&
@@ -175,6 +189,8 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
   /** The open map shows the world as it was when it opened (the game is paused meanwhile). */
   const [map, setMap] = useState<{ summary: WorldSummary; shown: HexCoord } | null>(null);
   const mapOpenRef = useRef(false);
+  /** The build panel is open. */
+  const [building, setBuilding] = useState(false);
   /** Whether the game was already paused when the map opened: if so, closing it doesn't resume. */
   const pausedBeforeMapRef = useRef(false);
 
@@ -444,6 +460,11 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
         toggleMap();
         return;
       }
+      if ((e.key === "b" || e.key === "B") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !mapOpenRef.current) {
+        e.preventDefault();
+        setBuilding((b) => !b);
+        return;
+      }
       if (mapOpenRef.current) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -485,6 +506,8 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
   const move = (from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]) => clientRef.current?.move(from, dest, ships);
   const recall = (from: HexCoord) => clientRef.current?.recall(from);
   const refine = (at: HexCoord, material: number) => clientRef.current?.refine(at, material);
+  const build = (id: FleetClassId) => clientRef.current?.build(id);
+  const debugBots = (at: HexCoord) => clientRef.current?.debugBots(at, 40);
 
   return (
     <div className="battle">
@@ -544,6 +567,9 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
             {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
           </div>
           <div className="battle-action">
+            <button type="button" className="code-btn" onClick={() => setBuilding((b) => !b)} title="Build ships next to the flagship (B)" aria-pressed={building}>
+              build()
+            </button>
             <button type="button" className="code-btn" onClick={toggleMap} title="Open the map (M); the game pauses">
               map()
             </button>
@@ -591,6 +617,34 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
         </div>
       )}
 
+      {hud && building && (
+        <div className="battle-build" role="region" aria-label="Build">
+          <span className="battle-lost-title"># build</span>
+          <span className="battle-note">// new ships appear next to the flagship, paid from depots in contact</span>
+          {hud.build.map(([id, why]) => (
+            <div key={id} className="battle-build-row">
+              <span className="battle-build-name">{SHIP_CLASSES[id].name}</span>
+              <span className="battle-note">{describeCost(id)}</span>
+              <button
+                type="button"
+                className="code-btn"
+                disabled={why !== null}
+                title={why ?? `Build a ${SHIP_CLASSES[id].name.toLowerCase()}`}
+                onClick={() => build(id)}
+              >
+                build()
+              </button>
+              {why && <span className="battle-note battle-build-why">// {why}</span>}
+            </div>
+          ))}
+          <div className="battle-action">
+            <button type="button" className="code-btn" onClick={() => setBuilding(false)} title="Close (B)">
+              close()
+            </button>
+          </div>
+        </div>
+      )}
+
       <canvas
         ref={minimapRef}
         className="minimap"
@@ -616,6 +670,7 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
           onRecall={recall}
           onRecover={recover}
           onRefine={refine}
+          onDebugBots={debugBots}
           onClose={toggleMap}
         />
       )}
