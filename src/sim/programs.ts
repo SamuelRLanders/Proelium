@@ -1,0 +1,86 @@
+import { FLEET_CLASS_IDS, type FleetClassId } from "./shipClasses";
+
+/**
+ * Ship behavior as rule lists: a program is an ordered list of if-then rules, and each tick a
+ * ship does the action of the first rule whose condition holds. With no rule matching, it holds
+ * still. Programs are per ship class for now (later: per squadron or ship, attached to global ids).
+ *
+ * Every class runs DEFAULT_PROGRAM unless the setup gives it another one. Programs are plain data
+ * (strings), so they're saved with a replay's setup; the sim compiles them to small codes.
+ */
+
+/** When a rule applies. */
+export type Condition =
+  /** The ship sees an enemy (within detection range). */
+  | "enemyInSight"
+  /** Its side has set a waypoint. */
+  | "hasWaypoint"
+  | "always";
+
+/** What a ship does. */
+export type Action =
+  /** Attack the enemy it sees, in its class's way (lasers circle at range, rammers charge). Without one, hold still. */
+  | "attack"
+  /** Circle its side's waypoint, or the centre if there's none. */
+  | "orbitWaypoint"
+  /** Circle the centre of the hex. */
+  | "orbitCenter";
+
+export interface Rule {
+  when: Condition;
+  do: Action;
+}
+
+export type Program = readonly Rule[];
+
+export const CONDITIONS: readonly Condition[] = ["enemyInSight", "hasWaypoint", "always"];
+export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter"];
+
+/** Rules a program may have at most. */
+export const MAX_RULES = 16;
+
+/** Attack an enemy in sight; otherwise circle the waypoint, or else the centre. */
+export const DEFAULT_PROGRAM: Program = [
+  { when: "enemyInSight", do: "attack" },
+  { when: "hasWaypoint", do: "orbitWaypoint" },
+  { when: "always", do: "orbitCenter" },
+];
+
+/** Programs for some classes; the rest run DEFAULT_PROGRAM. */
+export type Programs = Partial<Record<FleetClassId, Program>>;
+
+/** A program as codes: condition and action indices (into CONDITIONS, ACTIONS), interleaved. */
+export type CompiledProgram = Uint8Array;
+
+export function compileProgram(program: Program): CompiledProgram {
+  const out = new Uint8Array(program.length * 2);
+  program.forEach((r, k) => {
+    out[k * 2] = CONDITIONS.indexOf(r.when);
+    out[k * 2 + 1] = ACTIONS.indexOf(r.do);
+  });
+  return out;
+}
+
+/** Checks an untrusted program: a list of at most MAX_RULES known rules, else null. */
+export function parseProgram(raw: unknown): Program | null {
+  if (!Array.isArray(raw) || raw.length > MAX_RULES) return null;
+  const rules: Rule[] = [];
+  for (const r of raw as unknown[]) {
+    if (typeof r !== "object" || r === null) return null;
+    const { when, do: act } = r as Record<string, unknown>;
+    if (!CONDITIONS.includes(when as Condition) || !ACTIONS.includes(act as Action)) return null;
+    rules.push({ when: when as Condition, do: act as Action });
+  }
+  return rules;
+}
+
+/** Checks untrusted programs, keeping the valid ones for known classes. */
+export function parsePrograms(raw: unknown): Programs {
+  const out: Programs = {};
+  if (typeof raw !== "object" || raw === null) return out;
+  for (const id of FLEET_CLASS_IDS) {
+    const p = parseProgram((raw as Record<string, unknown>)[id]);
+    if (p) out[id] = p;
+  }
+  return out;
+}

@@ -1,6 +1,7 @@
 import { randomFleet } from "./ai";
 import { confinePoint, EDGE_NORMALS, edgeEntry, inArena, makeArena, spiral, type Arena } from "./arena";
 import { MAX_SHIPS, TICK_RATE } from "./constants";
+import { ACTIONS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, parsePrograms, type CompiledProgram, type Programs } from "./programs";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
 import { ShipRegistry } from "./registry";
@@ -23,9 +24,9 @@ import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from 
  * Ships are stored struct-of-arrays. Slots are appended and never reused, so within a hex a
  * ship's index is a stable id for the renderer; across hexes ships are known by global id.
  *
- * Movement: each ship only sees enemies within DETECTION_RANGE. It attacks the nearest one it
- * sees; with none in sight it flies to its side's target point, or else to the map center, and
- * circles it there. A flagship is flown by its player instead (steer inputs): it goes where it's
+ * Movement: each ship only sees enemies within DETECTION_RANGE, and acts on its class's program
+ * (programs.ts). The default: attack the nearest enemy it sees; with none in sight fly to its
+ * side's target point, or else to the map center, and circle it there. A flagship is flown by its player instead (steer inputs): it goes where it's
  * steered, or holds still, and only picks its own targets to fire at.
  */
 
@@ -46,6 +47,8 @@ export interface HexSetup {
   enemyFleet?: Fleet;
   /** Ticks until the bot fleet flies in. Default ENEMY_ARRIVAL_TICKS. */
   enemyArrivalTicks?: number;
+  /** Behavior programs for some ship classes; the rest run DEFAULT_PROGRAM. */
+  programs?: Programs;
   /**
    * Tests: place exactly these ships instead. Then there's no formation, no flagship unless one
    * is listed, and no bot arrival, and the battle starts at once.
@@ -98,6 +101,16 @@ export interface YieldInput {
 export type Input = TargetInput | ClearTargetInput | SteerInput | YieldInput;
 
 const RAM = 0, LASER = 1;
+
+/** Program codes (see programs.ts). */
+const IF_ENEMY = CONDITIONS.indexOf("enemyInSight");
+const IF_WAYPOINT = CONDITIONS.indexOf("hasWaypoint");
+const IF_ALWAYS = CONDITIONS.indexOf("always");
+const DO_ATTACK = ACTIONS.indexOf("attack");
+const DO_ORBIT_WAYPOINT = ACTIONS.indexOf("orbitWaypoint");
+const DO_ORBIT_CENTER = ACTIONS.indexOf("orbitCenter");
+/** No rule matched: hold still. */
+const DO_NOTHING = -1;
 
 /** Per-class constants converted to per-tick units. */
 interface ClassStats {
@@ -229,6 +242,8 @@ export class HexSim {
   private readonly grid: SpatialGrid;
   private pending: Input[] = [];
   private readonly enemyFleet: Fleet | null;
+  /** Each class's compiled program, by class index. */
+  private readonly programs: CompiledProgram[];
 
   /**
    * `registry` is the world's ship registry, where this hex's ships get their global ids, and
@@ -248,6 +263,8 @@ export class HexSim {
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
     this.target.fill(-1);
     this.enemyFleet = setup.enemyFleet ? parseFleet(setup.enemyFleet) : null;
+    const programs = parsePrograms(setup.programs);
+    this.programs = SHIP_CLASS_IDS.map((id) => compileProgram((id === "flagship" ? null : programs[id]) ?? DEFAULT_PROGRAM));
 
     if (setup.ships) {
       for (const p of setup.ships) this.spawnShip(p.team, CLASS_INDEX[p.classId], p.x, p.y);
@@ -448,73 +465,78 @@ export class HexSim {
           this.damage(t, s.damage);
         }
       }
-    } else if (t >= 0) {
-      const dx = x[t]! - x[i]!;
-      const dy = y[t]! - y[i]!;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      const ux = d > 1e-9 ? dx / d : 1;
-      const uy = d > 1e-9 ? dy / d : 0;
-
-      if (s.attack === RAM) {
-        // Contact: the hulls touch, give or take one tick of travel.
-        if (this.cooldown[i] === 0 && d <= s.radius + CLASS_STATS[this.cls[t]!]!.radius + s.speed) {
-          // Hit: both hulls take damage, and the rammer bounces off.
-          this.rams.push(x[i]! + ux * s.radius, y[i]! + uy * s.radius);
-          this.damage(t, s.damage);
-          this.damage(i, s.selfDamage);
-          if (!this.alive[i]) return;
-          this.cooldown[i] = s.cooldown;
-          this.vx[i] = -ux * s.speed * 0.5;
-          this.vy[i] = -uy * s.speed * 0.5;
-        }
-        if (this.cooldown[i]! > 0) {
-          // Veer off to one side to come round for another run.
-          const side = i & 1 ? 1 : -1;
-          dvx = (-ux * 0.4 - uy * side * 0.9) * s.speed;
-          dvy = (-uy * 0.4 + ux * side * 0.9) * s.speed;
-        } else {
-          // Charge at where the target will be, not where it is, or a circling target is never caught.
-          const lead = Math.min(d / s.speed, RAM_LEAD_TICKS);
-          const ax = dx + this.vx[t]! * lead, ay = dy + this.vy[t]! * lead;
-          const al = Math.sqrt(ax * ax + ay * ay);
-          dvx = al > 1e-9 ? (ax / al) * s.speed : ux * s.speed;
-          dvy = al > 1e-9 ? (ay / al) * s.speed : uy * s.speed;
-        }
-      } else {
-        if (d > s.range * 0.85) {
-          dvx = ux * s.speed;
-          dvy = uy * s.speed;
-        } else {
-          // In range: circle the target, drifting toward ~60% of max range.
-          const side = i & 1 ? 1 : -1;
-          const radial = (d - s.range * 0.6) / s.range;
-          dvx = (-uy * side * 0.6 + ux * radial) * s.speed;
-          dvy = (ux * side * 0.6 + uy * radial) * s.speed;
-        }
-        if (this.cooldown[i] === 0 && d * d <= s.rangeSq) {
-          this.cooldown[i] = s.cooldown;
-          this.shots.push(i, t);
-          this.damage(t, s.damage);
-        }
-      }
     } else {
-      // Nothing in sight: head for the side's target point, or the map center, and circle it.
-      const gx = this.hasTarget[team] ? this.targetX[team] : this.arena.cx;
-      const gy = this.hasTarget[team] ? this.targetY[team] : this.arena.cy;
-      const dx = gx - x[i]!, dy = gy - y[i]!;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
-      // radial is 1 far outside the orbit (fly straight in), -1 well inside (fly out), 0 on it.
-      const orbit = ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD;
-      const radial = clamp((d - orbit) / ORBIT_BAND, -1, 1);
-      const out = radial < 0 ? -radial : radial;
-      // Everyone circles the same way (clockwise on screen, y down), so orbits don't cross head-on.
-      const wx = ux * radial + uy * (1 - out);
-      const wy = uy * radial - ux * (1 - out);
-      const wl = Math.sqrt(wx * wx + wy * wy);
-      const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
-      dvx = (wx / wl) * sp;
-      dvy = (wy / wl) * sp;
+      const act = this.decide(i, t, team);
+      if (act === DO_ATTACK && t >= 0) {
+        const dx = x[t]! - x[i]!;
+        const dy = y[t]! - y[i]!;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        const ux = d > 1e-9 ? dx / d : 1;
+        const uy = d > 1e-9 ? dy / d : 0;
+
+        if (s.attack === RAM) {
+          // Contact: the hulls touch, give or take one tick of travel.
+          if (this.cooldown[i] === 0 && d <= s.radius + CLASS_STATS[this.cls[t]!]!.radius + s.speed) {
+            // Hit: both hulls take damage, and the rammer bounces off.
+            this.rams.push(x[i]! + ux * s.radius, y[i]! + uy * s.radius);
+            this.damage(t, s.damage);
+            this.damage(i, s.selfDamage);
+            if (!this.alive[i]) return;
+            this.cooldown[i] = s.cooldown;
+            this.vx[i] = -ux * s.speed * 0.5;
+            this.vy[i] = -uy * s.speed * 0.5;
+          }
+          if (this.cooldown[i]! > 0) {
+            // Veer off to one side to come round for another run.
+            const side = i & 1 ? 1 : -1;
+            dvx = (-ux * 0.4 - uy * side * 0.9) * s.speed;
+            dvy = (-uy * 0.4 + ux * side * 0.9) * s.speed;
+          } else {
+            // Charge at where the target will be, not where it is, or a circling target is never caught.
+            const lead = Math.min(d / s.speed, RAM_LEAD_TICKS);
+            const ax = dx + this.vx[t]! * lead, ay = dy + this.vy[t]! * lead;
+            const al = Math.sqrt(ax * ax + ay * ay);
+            dvx = al > 1e-9 ? (ax / al) * s.speed : ux * s.speed;
+            dvy = al > 1e-9 ? (ay / al) * s.speed : uy * s.speed;
+          }
+        } else {
+          if (d > s.range * 0.85) {
+            dvx = ux * s.speed;
+            dvy = uy * s.speed;
+          } else {
+            // In range: circle the target, drifting toward ~60% of max range.
+            const side = i & 1 ? 1 : -1;
+            const radial = (d - s.range * 0.6) / s.range;
+            dvx = (-uy * side * 0.6 + ux * radial) * s.speed;
+            dvy = (ux * side * 0.6 + uy * radial) * s.speed;
+          }
+          if (this.cooldown[i] === 0 && d * d <= s.rangeSq) {
+            this.cooldown[i] = s.cooldown;
+            this.shots.push(i, t);
+            this.damage(t, s.damage);
+          }
+        }
+      } else if (act === DO_ORBIT_WAYPOINT || act === DO_ORBIT_CENTER) {
+        // Head for the side's target point (or the map center) and circle it.
+        const way = act === DO_ORBIT_WAYPOINT && this.hasTarget[team];
+        const gx = way ? this.targetX[team] : this.arena.cx;
+        const gy = way ? this.targetY[team] : this.arena.cy;
+        const dx = gx - x[i]!, dy = gy - y[i]!;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
+        // radial is 1 far outside the orbit (fly straight in), -1 well inside (fly out), 0 on it.
+        const orbit = ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD;
+        const radial = clamp((d - orbit) / ORBIT_BAND, -1, 1);
+        const out = radial < 0 ? -radial : radial;
+        // Everyone circles the same way (clockwise on screen, y down), so orbits don't cross head-on.
+        const wx = ux * radial + uy * (1 - out);
+        const wy = uy * radial - ux * (1 - out);
+        const wl = Math.sqrt(wx * wx + wy * wy);
+        const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
+        dvx = (wx / wl) * sp;
+        dvy = (wy / wl) * sp;
+      }
+      // DO_NOTHING (or attack with no enemy in sight): hold still.
     }
 
     // Separation from nearby friendly ships so groups don't collapse into a point. The flagship
@@ -566,6 +588,16 @@ export class HexSim {
       this.hx[i] = vx / sp;
       this.hy[i] = vy / sp;
     }
+  }
+
+  /** The action of the first rule in ship i's program whose condition holds (t: the enemy it sees, or -1). */
+  private decide(i: number, t: number, team: 0 | 1): number {
+    const prog = this.programs[this.cls[i]!]!;
+    for (let k = 0; k < prog.length; k += 2) {
+      const c = prog[k]!;
+      if (c === IF_ALWAYS || (c === IF_ENEMY && t >= 0) || (c === IF_WAYPOINT && this.hasTarget[team])) return prog[k + 1]!;
+    }
+    return DO_NOTHING;
   }
 
   /** Keeps ship i in the arena: pushed back in across any edge it crossed, losing its speed into that edge. */
