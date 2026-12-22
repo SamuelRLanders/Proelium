@@ -1,7 +1,7 @@
 import type { HexCoord } from "../sim/map";
 import type { FleetClassId } from "../sim/shipClasses";
-import type { MoveCommand, WorldSetup } from "../sim/world";
-import type { Frame, ToWorker } from "./protocol";
+import type { MoveCommand, WorldSave, WorldSetup } from "../sim/world";
+import type { Frame, FromWorker, ToWorker } from "./protocol";
 
 /** Main-thread handle to a battle running in the sim worker. */
 export class BattleClient {
@@ -10,10 +10,31 @@ export class BattleClient {
   private steerX = 0;
   private steerY = 0;
 
-  constructor(setup: WorldSetup, onFrame: (frame: Frame) => void) {
+  private saveId = 0;
+  private readonly saving = new Map<number, (save: WorldSave | null) => void>();
+
+  /** Starts a new game from `start.setup`, or carries on the saved game `start.save`. */
+  constructor(start: { setup: WorldSetup } | { save: WorldSave }, onFrame: (frame: Frame) => void) {
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
-    this.worker.onmessage = (e: MessageEvent<Frame>) => onFrame(e.data);
-    this.send({ type: "start", setup });
+    this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
+      const msg = e.data;
+      if (msg.type === "saved") {
+        this.saving.get(msg.id)?.(msg.save);
+        this.saving.delete(msg.id);
+      } else {
+        onFrame(msg);
+      }
+    };
+    this.send("setup" in start ? { type: "start", setup: start.setup } : { type: "load", save: start.save });
+  }
+
+  /** The game as it is now, saved between two ticks (null if none is running). */
+  save(): Promise<WorldSave | null> {
+    const id = ++this.saveId;
+    return new Promise((resolve) => {
+      this.saving.set(id, resolve);
+      this.send({ type: "save", id });
+    });
   }
 
   /** Sets the waypoint idle ships head for (null clears it). Returns its seq. */
@@ -81,6 +102,8 @@ export class BattleClient {
   dispose(): void {
     this.send({ type: "stop" });
     this.worker.terminate();
+    for (const resolve of this.saving.values()) resolve(null);
+    this.saving.clear();
   }
 
   private send(msg: ToWorker): void {

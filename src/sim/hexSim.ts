@@ -311,6 +311,37 @@ export function fleetFormation(fleet: Fleet, cx: number, cy: number, team = PLAY
   return classes.map((classId, k) => ({ team, classId, x: cx + cells[k * 2]!, y: cy + cells[k * 2 + 1]! }));
 }
 
+/**
+ * Everything a hex needs to carry on exactly where it was (see HexSim.save): its ships' arrays up
+ * to `count`, its RNG state, orders and pending inputs. Not its bodies, which the world keeps.
+ */
+export interface HexSave {
+  hexId: number;
+  startTick: number;
+  tick: number;
+  rng: [number, number, number, number];
+  flagship: [number, number];
+  aliveCount: [number, number];
+  count: number;
+  free: number[];
+  pending: Input[];
+  refineTarget: [number, number];
+  hasWaypoint: [boolean, boolean];
+  waypointX: [number, number];
+  waypointY: [number, number];
+  mark: [number, number];
+  steerX: [number, number];
+  steerY: [number, number];
+  /** Per-ship arrays, by field name, each cut to `count` slots (`count` × MATERIAL_COUNT for raw and stock). */
+  ships: Record<(typeof SAVED_ARRAYS)[number], Float64Array | Int32Array | Uint8Array | Int8Array>;
+}
+
+/** The per-ship arrays a save holds. Everything else per ship is rebuilt each step. */
+const SAVED_ARRAYS = [
+  "x", "y", "vx", "vy", "hx", "hy", "hp", "cooldown", "target", "retarget", "team", "cls", "alive", "gid",
+  "exitEdge", "energy", "charge", "recharging", "raw", "rawSource", "stock", "chargedAt",
+] as const;
+
 export class HexSim {
   readonly arena: Arena;
   /** Bounding box of the arena. */
@@ -447,6 +478,67 @@ export class HexSim {
       compileProgram((id === "flagship" ? null : programs[id] ?? CLASS_DEFAULT_PROGRAMS[id]) ?? DEFAULT_PROGRAM),
     );
     for (const p of setup.ships ?? []) this.spawn(p.team, p.classId, p.x, p.y);
+  }
+
+  /**
+   * The hex's state between steps, as plain data (copies, not views). A hex made with the same
+   * radius, programs and bodies that then `load`s this steps on exactly as this one would.
+   */
+  save(): HexSave {
+    const ships = {} as HexSave["ships"];
+    for (const name of SAVED_ARRAYS) {
+      const arr = this[name];
+      const per = name === "raw" || name === "stock" ? MATERIAL_COUNT : 1;
+      ships[name] = arr.slice(0, this.count * per);
+    }
+    const pair = <T>(a: readonly [T, T]): [T, T] => [a[0], a[1]];
+    return {
+      hexId: this.hexId,
+      startTick: this.startTick,
+      tick: this.tick,
+      rng: this.rng.getState(),
+      flagship: pair(this.flagship),
+      aliveCount: pair(this.aliveCount),
+      count: this.count,
+      free: [...this.free],
+      pending: this.pending.map((input) => ({ ...input })),
+      refineTarget: pair(this.refineTarget),
+      hasWaypoint: pair(this.hasWaypoint),
+      waypointX: pair(this.waypointX),
+      waypointY: pair(this.waypointY),
+      mark: pair(this.mark),
+      steerX: pair(this.steerX),
+      steerY: pair(this.steerY),
+      ships,
+    };
+  }
+
+  /** Puts back a state from `save` (see there). Only on a hex just made, with no ships. */
+  load(s: HexSave): void {
+    if (this.count !== 0) throw new Error("load() needs an empty hex");
+    if (!(s.count >= 0 && s.count <= MAX_SHIPS)) throw new Error(`bad ship count ${s.count}`);
+    for (const name of SAVED_ARRAYS) {
+      const per = name === "raw" || name === "stock" ? MATERIAL_COUNT : 1;
+      const src = s.ships[name];
+      if (!src || src.length !== s.count * per) throw new Error(`bad saved array ${name}`);
+      this[name].set(src);
+    }
+    this.tick = s.tick;
+    this.rng.setState(s.rng);
+    this.count = s.count;
+    this.free.push(...s.free);
+    this.pending = s.pending.map((input) => ({ ...input }));
+    for (const p of [0, 1] as const) {
+      this.flagship[p] = s.flagship[p];
+      this.aliveCount[p] = s.aliveCount[p];
+      this.refineTarget[p] = s.refineTarget[p];
+      this.hasWaypoint[p] = s.hasWaypoint[p];
+      this.waypointX[p] = s.waypointX[p];
+      this.waypointY[p] = s.waypointY[p];
+      this.mark[p] = s.mark[p];
+      this.steerX[p] = s.steerX[p];
+      this.steerY[p] = s.steerY[p];
+    }
   }
 
   /** Both sides have ships here. */

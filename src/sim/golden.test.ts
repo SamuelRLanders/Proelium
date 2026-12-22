@@ -5,7 +5,8 @@ import { defaultFleet, emptyFleet, fleetCost, startingFleet, type Fleet } from "
 import { PLAYER, stateHash, type HexSim } from "./hexSim";
 import { coordKey } from "./map";
 import { Rng } from "./rng";
-import { HOME, STARTING_STORES, World, type ScheduledInput, type WorldSetup } from "./world";
+import { decodeSave, encodeSave } from "./save";
+import { HOME, STARTING_STORES, World, type ScheduledInput, type WorldSave, type WorldSetup } from "./world";
 
 /**
  * Golden replays: fixed scenarios whose end state is recorded here. Refactors that must not
@@ -103,11 +104,13 @@ function fullHash(b: HexSim): number {
   return h >>> 0;
 }
 
-function play(s: Scenario, inputs: ScheduledInput[]) {
-  const world = new World(s.setup);
+/** Plays a scenario; with `saveAt`, saves the game at that tick and carries on from the save, loaded back from its file text. */
+function play(s: Scenario, inputs: ScheduledInput[], saveAt = -1) {
+  let world = new World(s.setup);
   for (const input of inputs) world.queue(input);
   const visited = new Set<string>();
   while (world.tick < MAX_TICKS && (!s.untilBattleEnds || world.hexAt(HOME)?.battle)) {
+    if (world.tick === saveAt) world = World.load(decodeSave(encodeSave(world.save())) as WorldSave);
     world.step();
     for (const at of world.coords) visited.add(coordKey(at));
   }
@@ -153,6 +156,9 @@ describe("golden replays", () => {
       expect(result).toEqual(GOLDEN[s.name]);
       // The world's input log replays it exactly.
       expect(play(s, log).result).toEqual(result);
+      // Saved halfway and loaded back, it ends the same (the log then only holds what came after).
+      const { hash, tick, hexes, alive } = play(s, s.inputs, Math.floor(result.tick / 2)).result;
+      expect({ hash, tick, hexes, alive }).toEqual({ hash: result.hash, tick: result.tick, hexes: result.hexes, alive: result.alive });
     });
   }
 });

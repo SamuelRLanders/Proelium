@@ -10,7 +10,7 @@ import { PLAYER, type Input } from "../sim/hexSim";
 import { sameHex, type HexCoord } from "../sim/map";
 import { SHIP_CLASS_IDS, SHIP_CLASSES } from "../sim/shipClasses";
 import { HOME, World, type HexInput } from "../sim/world";
-import type { Frame, ToWorker } from "./protocol";
+import type { Frame, SavedMessage, ToWorker } from "./protocol";
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_STEPS_PER_LOOP = 4;
@@ -48,17 +48,20 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
   switch (msg.type) {
     case "start":
-      world = new World(msg.setup);
-      shownAt = HOME;
-      lastSeq = 0;
-      paused = false;
-      steerWanted.dx = steerWanted.dy = steerSent.dx = steerSent.dy = 0;
-      acc = 0;
-      last = performance.now();
-      clearInterval(timer);
-      timer = setInterval(loop, 1000 / 60);
-      post();
+      begin(new World(msg.setup));
       break;
+    case "load":
+      try {
+        begin(World.load(msg.save));
+      } catch (err) {
+        console.error(err);
+      }
+      break;
+    case "save": {
+      const reply: SavedMessage = { type: "saved", id: msg.id, save: world ? world.save() : null };
+      self.postMessage(reply);
+      break;
+    }
     case "waypoint":
       lastSeq = msg.seq;
       if (world) {
@@ -110,6 +113,23 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       break;
   }
 };
+
+/** Starts running `w`: a new game or a loaded one. */
+function begin(w: World): void {
+  world = w;
+  const f = w.flagshipHex();
+  shownAt = f ? w.coordOf(f) : w.flagshipAt;
+  lastSeq = 0;
+  paused = false;
+  steerWanted.dx = steerSent.dx = w.steer[PLAYER][0];
+  steerWanted.dy = steerSent.dy = w.steer[PLAYER][1];
+  shots.length = deaths.length = rams.length = blasts.length = 0;
+  acc = 0;
+  last = performance.now();
+  clearInterval(timer);
+  timer = setInterval(loop, 1000 / 60);
+  post();
+}
 
 function loop(): void {
   if (!world || paused) return;

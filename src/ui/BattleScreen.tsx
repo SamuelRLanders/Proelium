@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER } from "../sim/hexSim";
 import { MATERIALS } from "../sim/bodies";
 import { sameHex, type HexCoord } from "../sim/map";
-import { STARTING_STORES, type MoveCommand, type WorldSetup, type WorldSummary } from "../sim/world";
+import { STARTING_STORES, type MoveCommand, type WorldSave, type WorldSetup, type WorldSummary } from "../sim/world";
 import { MapView } from "./MapView";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
@@ -15,16 +15,26 @@ import type { Frame } from "../worker/protocol";
 type Props = {
   /** The player's starting fleet, read once when the game starts. */
   fleet: Fleet;
+  /** A saved game to carry on instead of starting a new one (read once). */
+  save?: WorldSave;
+  /** Filled in with what the rest of the app can ask of the running game. */
+  controlRef?: MutableRefObject<GameControl | null>;
 };
+
+/** What the app can ask of the running game. */
+export interface GameControl {
+  /** The game as it is now (null if it hasn't started). */
+  save(): Promise<WorldSave | null>;
+}
 
 /** Playback speeds offered by the slider, as multiples of real time. */
 const SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
 const DEFAULT_SPEED = SPEEDS.indexOf(1);
 
 /** A new game on the hex map, flying the flagship. */
-export function BattleScreen({ fleet }: Props) {
+export function BattleScreen(props: Props) {
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
-  return <BattleView fleet={fleet} speed={speed} onSpeed={setSpeed} />;
+  return <BattleView {...props} speed={speed} onSpeed={setSpeed} />;
 }
 
 /** Low-frequency HUD state. React only re-renders when this changes, never per sim frame. */
@@ -172,7 +182,7 @@ function local(e: PointerEvent<HTMLElement> | WheelEvent, el: HTMLElement): Poin
 
 type ViewProps = Props & { speed: number; onSpeed: (speed: number) => void };
 
-function BattleView({ fleet, speed, onSpeed }: ViewProps) {
+function BattleView({ fleet, save, controlRef, speed, onSpeed }: ViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<BattleRenderer | null>(null);
@@ -288,7 +298,7 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
       renderer = r;
       rendererRef.current = r;
       r.attachMinimap(minimapRef.current);
-      client = new BattleClient(makeSetup(fleet), (frame) => {
+      client = new BattleClient(save ? { save } : { setup: makeSetup(fleet) }, (frame) => {
         frameRef.current = frame;
         r.setFrame(frame);
         updateSteer(); // whether the camera follows the flagship can change with any frame
@@ -302,6 +312,7 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
       client.setSpeed(SPEEDS[speedRef.current]!);
       clientRef.current = client;
     });
+    if (controlRef) controlRef.current = { save: () => clientRef.current?.save() ?? Promise.resolve(null) };
 
     // Wheel zoom (a native listener so we can stop the page from scrolling or zooming).
     const onWheel = (e: WheelEvent) => {
@@ -319,8 +330,9 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
       renderer?.destroy();
       rendererRef.current = null;
       clientRef.current = null;
+      if (controlRef) controlRef.current = null;
     };
-    // The fleet is read once, when the game starts.
+    // The fleet and the save are read once, when the game starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

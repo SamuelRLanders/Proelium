@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { importSave, type SaveMeta, type SaveStore } from "../persist/saveStore";
+import { SAVE_VERSION } from "../sim/save";
+import type { WorldSave } from "../sim/world";
 import { Comment, TerminalDialog } from "./TerminalDialog";
 
 type Props = {
@@ -7,15 +10,22 @@ type Props = {
   onClose: () => void;
   /** Starts a new game: a new world from a new seed. */
   onNewGame: () => void;
+  /** Saves the running game in the store; resolves to lines to print. */
+  onSave: () => Promise<string[]>;
+  /** Downloads the running game as a file; resolves to lines to print. */
+  onExport: () => Promise<string[]>;
+  /** Carries on a saved game. */
+  onLoad: (save: WorldSave) => void;
+  store: SaveStore;
 };
 
-type MenuDialog = "account" | "settings" | "help";
+type MenuDialog = "account" | "settings" | "help" | "saves";
 
 /**
  * Menu button in the top-left corner. The menu itself is a terminal dialog like every other,
  * anchored under the button; its sub-dialogs stack on top of it.
  */
-export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
+export function MainMenu({ open, onToggle, onClose, onNewGame, onSave, onExport, onLoad, store }: Props) {
   const [dialog, setDialog] = useState<MenuDialog | null>(null);
   const closeDialog = () => setDialog(null);
 
@@ -34,6 +44,8 @@ export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
           onClose={onClose}
           actions={[
             { name: "new_game", run: () => void onNewGame() },
+            { name: "save_game", run: onSave },
+            { name: "load_game", run: () => setDialog("saves") },
             { name: "sign_in", run: () => setDialog("account") },
             { name: "settings", run: () => setDialog("settings") },
             { name: "help", run: () => setDialog("help") },
@@ -47,7 +59,7 @@ export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
 
       {dialog === "account" && (
         <TerminalDialog title="sign in" onClose={closeDialog} actions={[{ name: "sign_in" }, { name: "create_account" }]}>
-          <Comment>accounts aren't built yet, and games aren't saved yet.</Comment>
+          <Comment>accounts aren't built yet. games are saved in this browser; export one to keep it elsewhere.</Comment>
         </TerminalDialog>
       )}
 
@@ -57,6 +69,18 @@ export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
           size="large"
           onClose={closeDialog}
           actions={[{ name: "edit_star_color" }, { name: "edit_user_name" }, { name: "other_settings" }]}
+        />
+      )}
+
+      {dialog === "saves" && (
+        <SavesDialog
+          store={store}
+          onClose={closeDialog}
+          onLoad={(save) => {
+            closeDialog();
+            onLoad(save);
+          }}
+          onExport={onExport}
         />
       )}
 
@@ -75,5 +99,74 @@ export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
         </TerminalDialog>
       )}
     </>
+  );
+}
+
+/** The saved games in the store, to load or delete; and export to / import from a file. */
+function SavesDialog({ store, onClose, onLoad, onExport }: { store: SaveStore; onClose: () => void; onLoad: (save: WorldSave) => void; onExport: () => Promise<string[]> }) {
+  const [saves, setSaves] = useState<SaveMeta[] | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const refresh = useCallback(() => {
+    store.list().then(setSaves, (err: unknown) => {
+      setSaves([]);
+      setStatus(`can't open saved games: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }, [store]);
+  useEffect(refresh, [refresh]);
+
+  const load = async (meta: SaveMeta) => {
+    if (meta.version !== SAVE_VERSION) return setStatus(`"${meta.name}" is from another version of the game`);
+    const save = await store.read(meta.id);
+    if (save) onLoad(save);
+    else setStatus(`"${meta.name}" is gone`);
+  };
+
+  const remove = async (meta: SaveMeta) => {
+    await store.remove(meta.id);
+    setStatus(`deleted "${meta.name}"`);
+    refresh();
+  };
+
+  return (
+    <TerminalDialog
+      title="saved games"
+      size="large"
+      onClose={onClose}
+      actions={[
+        { name: "export_save", run: onExport },
+        { name: "import_save", run: () => fileRef.current?.click() },
+      ]}
+    >
+      {saves === null ? (
+        <Comment>loading…</Comment>
+      ) : saves.length === 0 ? (
+        <Comment>no saved games yet: save_game() in the menu saves the one you're playing.</Comment>
+      ) : (
+        <ul className="term-saves">
+          {saves.map((m) => (
+            <li key={m.id}>
+              <span className="term-save-name">{m.name}</span>
+              <span className="term-save-when">{new Date(m.savedAt).toLocaleString()}</span>
+              <button type="button" className="code-btn" onClick={() => void load(m)}>load()</button>
+              <button type="button" className="code-btn" onClick={() => void remove(m)}>delete()</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {status && <Comment>{status}</Comment>}
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) importSave(file).then(onLoad, (err: unknown) => setStatus(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+    </TerminalDialog>
   );
 }

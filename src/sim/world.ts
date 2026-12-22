@@ -3,11 +3,12 @@ import { generateBodies, MATERIAL_COUNT, MATERIALS, type Body, type Material } f
 import { TICK_RATE } from "./constants";
 import { botEntry, botFleet } from "./bots";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
-import { CLASS_INDEX, fleetFormation, HexSim, MAX_DOCKS, PLAYER, type Input, type ShipPlacement } from "./hexSim";
+import { CLASS_INDEX, fleetFormation, HexSim, MAX_DOCKS, PLAYER, type HexSave, type Input, type ShipPlacement } from "./hexSim";
 import { coordKey, edgeToward, hexSeed, neighbor, ring, type HexCoord } from "./map";
 import type { Programs } from "./programs";
 import { ShipRegistry } from "./registry";
 import { Rng } from "./rng";
+import { clonePlain, SAVE_VERSION } from "./save";
 import { FLEET_CLASS_IDS, SHIP_CLASS_IDS, SHIP_CLASSES, type FleetClassId } from "./shipClasses";
 
 export type { HexCoord } from "./map";
@@ -134,6 +135,37 @@ export interface WorldSetup {
   stores?: Cost;
   /** Energy a move costs per unit of ship mass; MOVE_ENERGY unless set (tests set 0 for free moves). */
   moveEnergy?: number;
+}
+
+/**
+ * A game saved between two ticks (see World.save): everything needed to carry on exactly. Not the
+ * input log: after loading, `inputLog` holds the inputs since, so a replay of the loaded game is
+ * this save plus that log.
+ */
+export interface WorldSave {
+  version: number;
+  seed: number;
+  radius: number;
+  programs?: Programs;
+  moveEnergy: number;
+  tick: number;
+  steer: [[number, number], [number, number]];
+  phase: number;
+  phaseStartTick: number;
+  phaseHexes: HexCoord[];
+  flagshipLostTick: number;
+  flagshipAt: HexCoord;
+  unlocked: [FleetClassId[], FleetClassId[]];
+  built: [number, number];
+  visits: [string, number][];
+  /** Every hex generated so far, in the order generated, with its bodies as they are now. */
+  contents: { at: HexCoord; bodies: Body[] }[];
+  nextBodyId: number;
+  nextHexId: number;
+  pending: ScheduledInput[];
+  registry: { count: number; hexes: Int32Array; slots: Int32Array };
+  /** Every simulated hex, in step order, with the drain network the world last gave it. */
+  hexes: { at: HexCoord; network: [number, number]; hex: HexSave }[];
 }
 
 /** An amount of resources: energy and refined materials. */
@@ -276,13 +308,18 @@ export class World {
   private readonly programs: Programs | undefined;
   private pending: ScheduledInput[] = [];
 
-  constructor(setup: WorldSetup) {
+  /** A new game from `setup`; or, with `save` (see World.load), the saved game, and `setup` only gives seed, radius, programs and move cost. */
+  constructor(setup: WorldSetup, save?: WorldSave) {
     this.seed = setup.seed >>> 0;
     this.radius = setup.radius;
     this.programs = setup.programs;
     this.moveEnergy = Math.max(0, setup.moveEnergy ?? MOVE_ENERGY);
     const buildable = () => new Set(FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].buildCost && !LOCKED_AT_START.includes(id)));
     this.unlocked = [buildable(), buildable()];
+    if (save) {
+      this.restore(save);
+      return;
+    }
     const arena = makeArena(this.radius);
     const fleet = parseFleet(setup.playerFleet) ?? emptyFleet();
     const placed = new Map<string, { at: HexCoord; ships: ShipPlacement[] }>();
@@ -297,6 +334,76 @@ export class World {
     this.trackFlagship();
     this.updateConnection();
     this.phaseHexes = this.heldHexes();
+  }
+
+  /** The game as it is between ticks, to carry on later with World.load. Copies: the world can keep running. */
+  save(): WorldSave {
+    const at = (c: HexCoord) => ({ q: c.q, r: c.r });
+    return {
+      version: SAVE_VERSION,
+      seed: this.seed,
+      radius: this.radius,
+      ...(this.programs ? { programs: clonePlain(this.programs) } : {}),
+      moveEnergy: this.moveEnergy,
+      tick: this.tick,
+      steer: [[...this.steer[0]], [...this.steer[1]]],
+      phase: this.phase,
+      phaseStartTick: this.phaseStartTick,
+      phaseHexes: this.phaseHexes.map(at),
+      flagshipLostTick: this.flagshipLostTick,
+      flagshipAt: at(this.flagshipAt),
+      unlocked: [[...this.unlocked[0]], [...this.unlocked[1]]],
+      built: [...this.built],
+      visits: [...this.visits.entries()],
+      contents: [...this.contents.values()].map((c) => ({ at: at(c.at), bodies: clonePlain(c.bodies) })),
+      nextBodyId: this.nextBodyId,
+      nextHexId: this.nextHexId,
+      pending: clonePlain(this.pending),
+      registry: this.registry.save(),
+      hexes: this.hexes.map((hex, h) => ({ at: at(this.coords[h]!), network: [...hex.network], hex: hex.save() })),
+    };
+  }
+
+  /** The game `save` holds, ready to step on from where it was. Throws if it isn't a save this version can read. */
+  static load(save: WorldSave): World {
+    if (!save || typeof save !== "object" || save.version !== SAVE_VERSION) {
+      throw new Error(`can't read this save (version ${save?.version}, expected ${SAVE_VERSION})`);
+    }
+    return new World({ seed: save.seed, radius: save.radius, playerFleet: emptyFleet(), programs: save.programs, moveEnergy: save.moveEnergy }, save);
+  }
+
+  private restore(s: WorldSave): void {
+    this.tick = s.tick;
+    for (const p of [0, 1] as const) {
+      this.steer[p][0] = s.steer[p][0];
+      this.steer[p][1] = s.steer[p][1];
+      this.unlocked[p].clear();
+      for (const id of s.unlocked[p]) if (FLEET_CLASS_IDS.includes(id)) this.unlocked[p].add(id);
+      this.built[p] = s.built[p];
+    }
+    this.phase = s.phase;
+    this.phaseStartTick = s.phaseStartTick;
+    this.phaseHexes = s.phaseHexes.map((at) => ({ q: at.q, r: at.r }));
+    this.flagshipLostTick = s.flagshipLostTick;
+    this.flagshipAt = { q: s.flagshipAt.q, r: s.flagshipAt.r };
+    for (const [key, n] of s.visits) this.visits.set(key, n);
+    for (const c of s.contents) this.contents.set(coordKey(c.at), { at: { q: c.at.q, r: c.at.r }, bodies: clonePlain(c.bodies) });
+    this.nextBodyId = s.nextBodyId;
+    this.nextHexId = s.nextHexId;
+    this.pending = clonePlain(s.pending);
+    this.registry.load(s.registry);
+    for (const { at, network, hex: hs } of s.hexes) {
+      const hex = new HexSim(
+        { seed: 0, radius: this.radius, startTick: hs.startTick, programs: this.programs, bodies: this.bodiesAt(at) },
+        this.registry,
+        hs.hexId,
+      );
+      hex.load(hs);
+      hex.network[0] = network[0];
+      hex.network[1] = network[1];
+      this.attach(hex, at);
+    }
+    this.updateConnection();
   }
 
   /** Puts resources into a side's depots in a hex, the first with room first; what doesn't fit is lost. */
@@ -804,11 +911,16 @@ export class World {
       this.registry,
       this.nextHexId++,
     );
+    this.attach(hex, at);
+    return hex;
+  }
+
+  /** Adds a hex's arena to the ones stepped, last. */
+  private attach(hex: HexSim, at: HexCoord): void {
     const coord = { q: at.q, r: at.r };
     hex.drawEnergy = (p, amount) => this.drawEnergy(p, coord, amount);
-    this.byKey.set(key, hex);
+    this.byKey.set(coordKey(at), hex);
     this.hexes.push(hex);
     this.coords.push({ q: at.q, r: at.r });
-    return hex;
   }
 }

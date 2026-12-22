@@ -88,7 +88,7 @@ The nomadic loop: harvest, build, run dry, move on.
 - [x] Five material categories with their behaviors: volatile depots explode when hit, radioactives decay, biomass grows in charged containment, exotics reduce drain. *Volatile depots explode when destroyed; exotics' drain reduction waits for upgrades (decision log).*
 - [x] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.
 - [x] Building ships for materials + energy; a new ship appears where there's room near the flagship. Move costs scaled by fleet size, paid when the move is ordered. *Building is instant (the `build()` panel, B); moves cost 5 energy per unit of ship mass; a debug action on the map drops a bot fleet into a hex.*
-- [ ] **Saving and loading:** a `SaveStore` interface (IndexedDB in the browser), a versioned save format, and export/import to a file. An endless game needs this before longer playtests.
+- [x] **Saving and loading:** a `SaveStore` interface (IndexedDB in the browser), a versioned save format, and export/import to a file. An endless game needs this before longer playtests. *`World.save()` / `World.load()`; every golden replay is also checked saved halfway and loaded back. `save_game()` and `load_game()` in the menu.*
 - [ ] **Performance check:** profile many busy hexes at once. Decide whether quiet hexes need the formula-based economy yet (see below).
 
 **Question:** does depletion push the player onward at the right pace? Does the economy feel like choices, not chores?

@@ -1,12 +1,16 @@
 import type { Body } from "../sim/bodies";
 import type { HexCoord } from "../sim/map";
 import type { FleetClassId } from "../sim/shipClasses";
-import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
+import type { MoveCommand, WorldSave, WorldSetup, WorldSummary } from "../sim/world";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
   /** Start a world. Frames show the hex the player's flagship is in. */
   | { type: "start"; setup: WorldSetup }
+  /** Carry on a saved game instead (see World.load). */
+  | { type: "load"; save: WorldSave }
+  /** Save the game as it is between ticks: the worker answers with a `saved` message with this id. */
+  | { type: "save"; id: number }
   /** Set (or with null, clear) the waypoint idle ships head for. `seq` increases with each request. */
   | { type: "waypoint"; seq: number; point: { x: number; y: number } | null }
   /** Order ships in hex `from` to the neighbouring hex `dest` (see MoveCommand); null ships: all of them. */
@@ -86,3 +90,14 @@ export interface Frame {
 }
 
 export type FrameBody = Pick<Body, "id" | "kind" | "type" | "x" | "y" | "radius" | "amount" | "total">;
+
+/** The worker's answer to a `save` request. */
+export interface SavedMessage {
+  type: "saved";
+  id: number;
+  /** The save, or null if there's no game running. */
+  save: WorldSave | null;
+}
+
+/** Everything the worker posts. */
+export type FromWorker = Frame | SavedMessage;

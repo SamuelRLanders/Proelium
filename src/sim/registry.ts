@@ -50,6 +50,20 @@ export class ShipRegistry {
     return id >= 0 && id < this.count ? this.slots[id]! : -1;
   }
 
+  /** Every id's place, for a save: copies cut to `count`. */
+  save(): { count: number; hexes: Int32Array; slots: Int32Array } {
+    return { count: this.count, hexes: this.hexes.slice(0, this.count), slots: this.slots.slice(0, this.count) };
+  }
+
+  /** Puts back what `save` returned. */
+  load(s: { count: number; hexes: Int32Array; slots: Int32Array }): void {
+    if (s.hexes.length !== s.count || s.slots.length !== s.count) throw new Error("bad saved registry");
+    while (this.hexes.length < s.count) this.grow();
+    this.count = s.count;
+    this.hexes.set(s.hexes);
+    this.slots.set(s.slots);
+  }
+
   private check(id: number): void {
     if (id < 0 || id >= this.count) throw new Error(`unknown ship id ${id}`);
   }

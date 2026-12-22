@@ -7,7 +7,7 @@ export type TerminalAction = {
    * What the action does. It may return lines to print in the dialog's output. Leave it out
    * for actions that don't exist yet: they print a "coming soon" note.
    */
-  run?: () => string[] | void;
+  run?: () => string[] | void | Promise<string[] | void>;
 };
 
 type Props = {
@@ -35,9 +35,15 @@ export function TerminalDialog({ title, onClose, actions = [], size = "normal", 
     return () => dialog.close();
   }, []);
 
+  const print = (lines: string[]) => setOutput((o) => [...o, ...lines].slice(-12));
   const run = (action: TerminalAction) => {
     const printed = action.run ? action.run() : ["// not built yet: coming soon"];
-    if (printed) setOutput((o) => [...o, `> ${action.name}()`, ...printed].slice(-12));
+    if (printed instanceof Promise) {
+      print([`> ${action.name}()`]);
+      printed.then((lines) => lines && print(lines), (err: unknown) => print([`// ${err instanceof Error ? err.message : String(err)}`]));
+    } else if (printed) {
+      print([`> ${action.name}()`, ...printed]);
+    }
   };
 
   return (
