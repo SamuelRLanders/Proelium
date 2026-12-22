@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
-import { ENEMY, PLAYER, type HexSetup, type Phase } from "../sim/hexSim";
+import { ENEMY, PLAYER, type Phase } from "../sim/hexSim";
+import type { WorldSetup } from "../sim/world";
 import { TICK_RATE } from "../sim/constants";
 import { fleetCost, type Fleet } from "../sim/fleet";
 import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClasses";
@@ -68,14 +69,16 @@ const PAN_KEYS: Record<string, string> = {
   d: "right", arrowright: "right",
 };
 
-function makeSetup(fleet: Fleet): HexSetup {
-  return {
+/** A world of one hex at the origin, where the battle happens. */
+function makeSetup(fleet: Fleet): WorldSetup {
+  const setup = {
     seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
     width: BATTLE_WIDTH,
     height: BATTLE_HEIGHT,
     // No deployTicks: deployment lasts until the player readies up.
     playerFleet: fleet,
   };
+  return { hexes: [{ at: { q: 0, r: 0 }, setup }] };
 }
 
 function toHud(frame: Frame, pending: readonly { classId: ShipClassId }[]): Hud {

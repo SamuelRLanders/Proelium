@@ -31,10 +31,12 @@ Small and mostly invisible. Prepares the code for everything after it.
 - [x] Commit the redesign docs.
 - [x] Rename the battle sim's concepts toward a hex arena (`Battle` → `HexSim`), with no change in behavior. Existing tests keep passing.
 - [x] Add global ship ids: a registry mapping a permanent id to (hex, slot), so a ship keeps its identity when it changes hex. Ship programs, squadrons and upgrades will hang off this id.
-- [ ] Generalize the input format so each input targets either the world or a specific hex.
+- [x] Generalize the input format so each input targets either the world or a specific hex.
 - [x] Remove the current debris mechanic (chunks, shot blocking, sidestepping, debris avoidance, and its renderer sprites and events). It isn't in the new design. It could return later as hex terrain.
 
 **Done when:** the current battle still plays identically, but on the new structure.
+
+**Done (2026-12-21).** "Identically" is checked by golden replays ([src/sim/golden.test.ts](../src/sim/golden.test.ts)), recorded after debris was removed (the one deliberate behavior change) and unchanged through the rename, global ids and the new input format. A thin `World` ([src/sim/world.ts](../src/sim/world.ts)) arrived here instead of in Milestone 2, because the registry and input routing need a world-level owner; Milestone 2 grows it into the full event-driven `WorldSim`.
 
 ## Milestone 1: One hex, a flagship and a living fleet
 

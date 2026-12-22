@@ -1,10 +1,12 @@
-import type { HexSetup, Phase } from "../sim/hexSim";
+import type { Phase } from "../sim/hexSim";
+import type { WorldSetup } from "../sim/world";
 import type { Fleet } from "../sim/fleet";
 import type { ShipClassId } from "../sim/shipClasses";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
-  | { type: "start"; setup: HexSetup }
+  /** Start a world. The prototype shows its first hex, where the human player fights. */
+  | { type: "start"; setup: WorldSetup }
   /** Place a group for the human player. `seq` increases with each request. */
   | { type: "place"; seq: number; classId: ShipClassId; x: number; y: number }
   /** The human player is done deploying: start the battle now (ignored with ships left to place). */

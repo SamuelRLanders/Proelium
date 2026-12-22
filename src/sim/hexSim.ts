@@ -286,7 +286,11 @@ export class HexSim {
     this.shots.length = 0;
     this.deaths.length = 0;
     this.blasts.length = 0;
-    if (this.phase === "over") return;
+    // Keep counting after the battle ends: every hex stays on the shared global tick.
+    if (this.phase === "over") {
+      this.tick++;
+      return;
+    }
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
       const input = this.pending.shift()!;

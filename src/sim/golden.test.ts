@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HexSim, PLAYER, stateHash, type HexSetup, type Input } from "./hexSim";
+import { World } from "./world";
 import { defaultFleet, emptyFleet, type Fleet } from "./fleet";
 import { Rng } from "./rng";
 import { SHIP_CLASS_IDS } from "./shipClasses";
@@ -64,16 +65,21 @@ function fullHash(b: HexSim): number {
   return h >>> 0;
 }
 
-function play(s: Scenario) {
-  const b = new HexSim(s.setup);
-  for (const input of s.inputs) b.queue(input);
-  while (b.tick < MAX_TICKS && b.phase !== "over") b.step();
-  const kinds = new Set(b.inputLog.map((i) => i.kind ?? "spawn"));
-  return { hash: fullHash(b), tick: b.tick, winner: b.winner, battleStart: b.battleStartTick, applied: b.inputLog.length, kinds: [...kinds].sort().join(",") };
+const HOME = { q: 0, r: 0 };
+
+/** Plays a scenario through the world sim, with its one hex at the origin. */
+function play(setup: HexSetup, inputs: Input[]) {
+  const world = new World({ hexes: [{ at: HOME, setup }] });
+  for (const input of inputs) world.queue({ ...input, to: HOME });
+  const b = world.hexes[0]!;
+  while (world.tick < MAX_TICKS && b.phase !== "over") world.step();
+  const kinds = new Set(world.inputLog.map((i) => i.kind ?? "spawn"));
+  const result = { hash: fullHash(b), tick: b.tick, winner: b.winner, battleStart: b.battleStartTick, applied: world.inputLog.length, kinds: [...kinds].sort().join(",") };
+  return { result, log: world.inputLog };
 }
 
 const ALL = "clearTarget,ready,remove,spawn,target";
-const GOLDEN: Record<string, ReturnType<typeof play>> = {
+const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
   "default fleet, seed 1": { hash: 3983398128, tick: 331, winner: 1, battleStart: 8, applied: 46, kinds: ALL },
   "default fleet, seed 7": { hash: 1962375838, tick: 242, winner: 1, battleStart: 8, applied: 46, kinds: ALL },
   "default fleet, seed 42": { hash: 1984715757, tick: 403, winner: 1, battleStart: 8, applied: 46, kinds: ALL },
@@ -85,7 +91,10 @@ const GOLDEN: Record<string, ReturnType<typeof play>> = {
 describe("golden replays", () => {
   for (const s of SCENARIOS) {
     it(s.name, () => {
-      expect(play(s)).toEqual(GOLDEN[s.name]);
+      const { result, log } = play(s.setup, s.inputs);
+      expect(result).toEqual(GOLDEN[s.name]);
+      // The world's input log replays it exactly.
+      expect(play(s.setup, log).result).toEqual(result);
     });
   }
 });
