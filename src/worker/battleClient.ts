@@ -1,4 +1,4 @@
-import type { BattleSetup } from "../sim/battle";
+import type { HexSetup } from "../sim/hexSim";
 import type { ShipClassId } from "../sim/shipClasses";
 import type { Frame, ToWorker } from "./protocol";
 
@@ -7,7 +7,7 @@ export class BattleClient {
   private readonly worker: Worker;
   private seq = 0;
 
-  constructor(setup: BattleSetup, onFrame: (frame: Frame) => void) {
+  constructor(setup: HexSetup, onFrame: (frame: Frame) => void) {
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (e: MessageEvent<Frame>) => onFrame(e.data);
     this.send({ type: "start", setup });

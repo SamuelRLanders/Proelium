@@ -1,10 +1,10 @@
-import type { BattleSetup, Phase } from "../sim/battle";
+import type { HexSetup, Phase } from "../sim/hexSim";
 import type { Fleet } from "../sim/fleet";
 import type { ShipClassId } from "../sim/shipClasses";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
-  | { type: "start"; setup: BattleSetup }
+  | { type: "start"; setup: HexSetup }
   /** Place a group for the human player. `seq` increases with each request. */
   | { type: "place"; seq: number; classId: ShipClassId; x: number; y: number }
   /** The human player is done deploying: start the battle now (ignored with ships left to place). */

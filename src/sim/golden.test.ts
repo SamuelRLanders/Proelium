@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Battle, PLAYER, stateHash, type BattleSetup, type Input } from "./battle";
+import { HexSim, PLAYER, stateHash, type HexSetup, type Input } from "./hexSim";
 import { defaultFleet, emptyFleet, type Fleet } from "./fleet";
 import { Rng } from "./rng";
 import { SHIP_CLASS_IDS } from "./shipClasses";
@@ -12,7 +12,7 @@ import { SHIP_CLASS_IDS } from "./shipClasses";
 
 interface Scenario {
   name: string;
-  setup: BattleSetup;
+  setup: HexSetup;
   inputs: Input[];
 }
 
@@ -55,7 +55,7 @@ const SCENARIOS: Scenario[] = [
 ];
 
 /** stateHash plus velocity and heading, for a stricter check. */
-function fullHash(b: Battle): number {
+function fullHash(b: HexSim): number {
   let h = stateHash(b);
   for (const arr of [b.vx, b.vy, b.hx, b.hy]) {
     const words = new Uint32Array(arr.buffer, 0, b.count * 2);
@@ -65,7 +65,7 @@ function fullHash(b: Battle): number {
 }
 
 function play(s: Scenario) {
-  const b = new Battle(s.setup);
+  const b = new HexSim(s.setup);
   for (const input of s.inputs) b.queue(input);
   while (b.tick < MAX_TICKS && b.phase !== "over") b.step();
   const kinds = new Set(b.inputLog.map((i) => i.kind ?? "spawn"));

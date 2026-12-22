@@ -6,8 +6,13 @@ import { Rng } from "./rng";
 import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
 
 /**
- * The battle simulation. Deterministic: given the same setup and the same inputs at the same
- * ticks, every run produces bit-identical state. Only +, -, *, /, sqrt and floor are used on
+ * The simulation of one hex: an independent arena with its own ships, spatial grid and local
+ * coordinates. For now it still runs the old battle prototype (deploy, then battle). Hexes never
+ * interact directly; the world sim (world.ts) owns them and steps each one on the shared global
+ * tick.
+ *
+ * Deterministic: given the same setup and the same inputs at the same ticks, every run produces
+ * bit-identical state. Only +, -, *, /, sqrt and floor are used on
  * floats; all randomness comes from the seeded Rng.
  *
  * Ships are stored struct-of-arrays. Once the battle starts, slots are appended and never
@@ -25,7 +30,7 @@ export const ENEMY = 1;
 
 export type Phase = "deploy" | "battle" | "over";
 
-export interface BattleSetup {
+export interface HexSetup {
   seed: number;
   /** Battlefield size in world units. */
   width: number;
@@ -35,6 +40,8 @@ export interface BattleSetup {
    * player's ready input, however long that takes.
    */
   deployTicks?: number;
+  /** Global tick the hex starts at, so a hex created mid-game runs on the shared clock. Default 0. */
+  startTick?: number;
   /** The human player's fleet: what they may place. The enemy fleet is generated from the seed. */
   playerFleet: Fleet;
 }
@@ -159,13 +166,16 @@ const ORBIT_SPEED = 0.7;
 const SEPARATION_GAP = 6;
 const GRID_CELL = 48;
 
-export class Battle {
+export class HexSim {
   readonly width: number;
   readonly height: number;
   /** Ticks until the battle starts on its own, or Infinity to wait for the player. */
   readonly deployTicks: number;
+  /** Global tick this hex started at. */
+  readonly startTick: number;
 
-  tick = 0;
+  /** The global tick this hex will run next. */
+  tick: number;
   phase: Phase = "deploy";
   /** Set when phase is "over": the winning player, or -1 for a draw. */
   winner = -1;
@@ -241,10 +251,12 @@ export class Battle {
   private readonly grid: SpatialGrid;
   private pending: Input[] = [];
 
-  constructor(setup: BattleSetup) {
+  constructor(setup: HexSetup) {
     this.width = setup.width;
     this.height = setup.height;
     this.deployTicks = setup.deployTicks ?? Infinity;
+    this.startTick = setup.startTick ?? 0;
+    this.tick = this.startTick;
     this.rng = new Rng(setup.seed);
     this.stock = [parseFleet(setup.playerFleet) ?? emptyFleet(), emptyFleet()];
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
@@ -275,7 +287,7 @@ export class Battle {
       }
     }
 
-    if (this.phase === "deploy" && (this.tick >= this.deployTicks || this.ready[PLAYER])) {
+    if (this.phase === "deploy" && (this.tick - this.startTick >= this.deployTicks || this.ready[PLAYER])) {
       this.deployEnemy();
       this.phase = "battle";
       this.battleStartTick = this.tick;
@@ -734,7 +746,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /** FNV-1a hash of the ship state, for determinism checks. */
-export function stateHash(b: Battle): number {
+export function stateHash(b: HexSim): number {
   let h = 0x811c9dc5 ^ b.tick;
   const mix = (arr: Float64Array) => {
     const words = new Uint32Array(arr.buffer, 0, b.count * 2);

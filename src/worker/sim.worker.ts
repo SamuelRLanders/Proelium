@@ -3,7 +3,7 @@
 // wall clock (fine here: timing only decides *when* ticks run, never what they compute), turns
 // placement requests into inputs scheduled for the next tick, and posts a Frame after each batch.
 
-import { Battle, PLAYER } from "../sim/battle";
+import { HexSim, PLAYER } from "../sim/hexSim";
 import { TICK_RATE } from "../sim/constants";
 import type { Frame, ToWorker } from "./protocol";
 
@@ -14,7 +14,7 @@ const MAX_SPEED = 4;
 
 /** Playback speed multiplier: only changes how often ticks run, never what they compute. */
 let speed = 1;
-let battle: Battle | null = null;
+let battle: HexSim | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let last = 0;
 let acc = 0;
@@ -27,7 +27,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
   switch (msg.type) {
     case "start":
-      battle = new Battle(msg.setup);
+      battle = new HexSim(msg.setup);
       lastSeq = 0;
       acc = 0;
       last = performance.now();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
-import { ENEMY, PLAYER, type BattleSetup, type Phase } from "../sim/battle";
+import { ENEMY, PLAYER, type HexSetup, type Phase } from "../sim/hexSim";
 import { TICK_RATE } from "../sim/constants";
 import { fleetCost, type Fleet } from "../sim/fleet";
 import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClasses";
@@ -68,7 +68,7 @@ const PAN_KEYS: Record<string, string> = {
   d: "right", arrowright: "right",
 };
 
-function makeSetup(fleet: Fleet): BattleSetup {
+function makeSetup(fleet: Fleet): HexSetup {
   return {
     seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
     width: BATTLE_WIDTH,
