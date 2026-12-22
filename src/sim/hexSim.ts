@@ -157,6 +157,10 @@ const DO_ORBIT_WAYPOINT = ACTIONS.indexOf("orbitWaypoint");
 const DO_ORBIT_CENTER = ACTIONS.indexOf("orbitCenter");
 const DO_HARVEST = ACTIONS.indexOf("harvest");
 const DO_RECHARGE = ACTIONS.indexOf("recharge");
+const DO_STATION = ACTIONS.indexOf("station");
+/** Ships holding station sit on rings around the waypoint: the first this far out, then every STATION_SPREAD. */
+const STATION_RADIUS = 90;
+const STATION_SPREAD = 70;
 const IF_LOW_CHARGE = CONDITIONS.indexOf("lowCharge");
 /** No rule matched: hold still. */
 const DO_NOTHING = -1;
@@ -923,6 +927,14 @@ export class HexSim {
         const gx = way ? this.waypointX[team] : this.arena.cx;
         const gy = way ? this.waypointY[team] : this.arena.cy;
         const v = this.orbit(i, gx, gy, ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD, s);
+        dvx = v[0]!;
+        dvy = v[1]!;
+      } else if (act === DO_STATION) {
+        // A spot of its own on one of three rings round the waypoint (or the centre).
+        const way = this.hasWaypoint[team];
+        const [nx, ny] = EDGE_NORMALS[i % 6]!;
+        const r = STATION_RADIUS + (Math.floor(i / 6) % 3) * STATION_SPREAD;
+        const v = this.seek(i, (way ? this.waypointX[team] : this.arena.cx) + nx * r, (way ? this.waypointY[team] : this.arena.cy) + ny * r, s);
         dvx = v[0]!;
         dvy = v[1]!;
       } else if (act === DO_RECHARGE) {

@@ -1,6 +1,6 @@
 # Proelium implementation roadmap
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 How we get from the current code (the old battle prototype) to the game in [DESIGN.md](DESIGN.md). Technical architecture is in [CLAUDE.md](../CLAUDE.md). Update this file as milestones finish or the order changes: tick off items, note what moved and why, and bump the date.
 
@@ -89,9 +89,13 @@ The nomadic loop: harvest, build, run dry, move on.
 - [x] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.
 - [x] Building ships for materials + energy; a new ship appears where there's room near the flagship. Move costs scaled by fleet size, paid when the move is ordered. *Building is instant (the `build()` panel, B); moves cost 5 energy per unit of ship mass; a debug action on the map drops a bot fleet into a hex.*
 - [x] **Saving and loading:** a `SaveStore` interface (IndexedDB in the browser), a versioned save format, and export/import to a file. An endless game needs this before longer playtests. *`World.save()` / `World.load()`; every golden replay is also checked saved halfway and loaded back. `save_game()` and `load_game()` in the menu.*
-- [ ] **Performance check:** profile many busy hexes at once. Decide whether quiet hexes need the formula-based economy yet (see below).
+- [x] **Performance check:** profile many busy hexes at once. Decide whether quiet hexes need the formula-based economy yet (see below). *`npm run bench` ([src/bench/world.bench.ts](../src/bench/world.bench.ts)). On a desktop: 60 hexes of starting kits step in 6 ms on average (13 ms p95), a 1000 v 1000 battle in 4 ms (8 ms p95), against 33 ms a tick at 1×. Not needed yet. The pacing run showed support ships circling out of reach of each other; they now hold station.*
 
 **Question:** does depletion push the player onward at the right pace? Does the economy feel like choices, not chores?
+
+*Pacing so far (headless, the starting kit left alone at home):* it keeps itself charged, with energy roughly flat around 1,000 because the one solar harvester barely covers the kit's drain. The material depot fills with metals (1,000) in about 14 minutes and harvesting stops until something is built. The rocky planet would last about 50 minutes and the yellow star about 3 hours with one harvester each. Playtests should judge whether stars should hold less.
+
+**Done (2026-12-22), with one thing deferred:** exotics' drain reduction waits for upgrades. Bot fleets are still out of play (a debug action on the map drops one in), so battle drain and volatile blasts are only tried by hand. The pacing question needs playtests.
 
 ## Milestone 4: Exploration and a living map
 

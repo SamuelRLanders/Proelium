@@ -146,7 +146,7 @@ const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
   },
   // No docks: the rammers ran out of charge first.
   "voyage, seed 11": { hash: 4116993355, tick: 7200, hexes: "0,0", visited: "0,0 1,0 1,-1", alive: "31/0", applied: 5, kinds: "steer" },
-  "starting kit, seed 17": { hash: 4244688902, tick: 7200, ...HOME_ONLY, alive: "14/0", applied: 2, kinds: "clearWaypoint,waypoint" },
+  "starting kit, seed 17": { hash: 386314544, tick: 7200, ...HOME_ONLY, alive: "14/0", applied: 2, kinds: "clearWaypoint,waypoint" },
 };
 
 describe("golden replays", () => {

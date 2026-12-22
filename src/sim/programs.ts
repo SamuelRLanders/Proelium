@@ -36,7 +36,12 @@ export type Action =
    */
   | "harvest"
   /** Fly to the nearest charging dock of its side and stay by it until it's charged. */
-  | "recharge";
+  | "recharge"
+  /**
+   * Hold a spot of its own near its side's waypoint (or the centre if there's none) and stay
+   * there: a still base that ships coming to dock or deliver can reach.
+   */
+  | "station";
 
 export interface Rule {
   when: Condition;
@@ -46,7 +51,7 @@ export interface Rule {
 export type Program = readonly Rule[];
 
 export const CONDITIONS: readonly Condition[] = ["enemyInSight", "hasWaypoint", "always", "lowCharge"];
-export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter", "harvest", "recharge"];
+export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter", "harvest", "recharge", "station"];
 
 /** Rules a program may have at most. */
 export const MAX_RULES = 16;
@@ -59,11 +64,13 @@ export const DEFAULT_PROGRAM: Program = [
   { when: "always", do: "orbitCenter" },
 ];
 
-/** Unarmed ships keep out of fights by default: they stay by the waypoint, or else the centre. */
+/**
+ * Unarmed ships keep out of fights by default and hold still by the waypoint, or else the centre.
+ * Still, not circling: a dock or depot circling as fast as the ships that need it can't be caught.
+ */
 const STAY_PROGRAM: Program = [
   { when: "lowCharge", do: "recharge" },
-  { when: "hasWaypoint", do: "orbitWaypoint" },
-  { when: "always", do: "orbitCenter" },
+  { when: "always", do: "station" },
 ];
 
 /** Classes whose default isn't DEFAULT_PROGRAM. */

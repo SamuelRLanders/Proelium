@@ -284,6 +284,23 @@ describe("materials", () => {
   });
 });
 
+describe("the starting kit", () => {
+  it("keeps itself charged at home for ten minutes, left alone", () => {
+    // Docks and depots hold still, so slow ships can reach a berth before they run out.
+    const w = new World(kit({ seed: 7 }));
+    const home = w.hexAt(HOME)!;
+    const start = home.aliveCount[PLAYER];
+    let worst = 0;
+    for (let t = 0; t < 30 * 600; t++) {
+      w.step();
+      if (t % 30 === 0) worst = Math.max(worst, w.summary().hexes[0]!.depleted ?? 0);
+    }
+    expect(worst).toBe(0);
+    expect(home.aliveCount[PLAYER]).toBe(start);
+    expect(w.stores().energy).toBeGreaterThan(500);
+  });
+});
+
 describe("spending", () => {
   const build = (tick: number, classId: FleetClassId): ScheduledInput => ({ to: "world", kind: "build", tick, player: PLAYER, classId });
   const move = (tick: number, ships: Record<string, number> | null): ScheduledInput =>
