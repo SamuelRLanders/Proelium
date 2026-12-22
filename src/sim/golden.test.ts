@@ -19,13 +19,16 @@ const MAX_TICKS = 30 * 240;
 
 /**
  * The fleet starts in formation and fights the seeded bot fleet; the player sets, moves and clears
- * a target point, and flies the flagship one way, then another, then stops it.
+ * a waypoint, marks an enemy ship (global id 50, one of the bot's) and later clears the mark (if
+ * it's still alive), and flies the flagship one way, then another, then stops it.
  */
 function scenario(name: string, seed: number, fleet: Fleet, extra: Input[] = []): Scenario {
   const inputs: Input[] = [
-    { kind: "target", tick: 20, player: PLAYER, x: 600, y: 900 },
-    { kind: "target", tick: 200, player: PLAYER, x: 2000, y: 2500 },
-    { kind: "clearTarget", tick: 360, player: PLAYER },
+    { kind: "waypoint", tick: 20, player: PLAYER, x: 600, y: 900 },
+    { kind: "waypoint", tick: 200, player: PLAYER, x: 2000, y: 2500 },
+    { kind: "clearWaypoint", tick: 360, player: PLAYER },
+    { kind: "mark", tick: 120, player: PLAYER, gid: 50 },
+    { kind: "clearMark", tick: 300, player: PLAYER },
     { kind: "steer", tick: 10, player: PLAYER, dx: 1000, dy: 0 },
     { kind: "steer", tick: 100, player: PLAYER, dx: -707, dy: 707 },
     { kind: "steer", tick: 190, player: PLAYER, dx: 0, dy: 0 },
@@ -68,14 +71,15 @@ function play(setup: HexSetup, inputs: Input[]) {
   return { result, log: world.inputLog };
 }
 
-const T = "clearTarget,steer,target";
+const ALL = "clearMark,clearWaypoint,mark,steer,waypoint";
+const NO_CLEAR = "clearWaypoint,mark,steer,waypoint"; // the marked ship was destroyed before the clear
 const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
-  "default fleet, seed 1": { hash: 2417596356, tick: 475, winner: 0, battleStart: 90, applied: 6, kinds: T },
-  "default fleet, seed 7": { hash: 2254190577, tick: 523, winner: 0, battleStart: 90, applied: 6, kinds: T },
-  "default fleet, seed 42": { hash: 2069229162, tick: 501, winner: 0, battleStart: 90, applied: 6, kinds: T },
-  "fighters and rammers, seed 3": { hash: 2269845753, tick: 504, winner: 0, battleStart: 90, applied: 6, kinds: T },
-  "fighters and rammers, seed 99": { hash: 3892395434, tick: 595, winner: 0, battleStart: 90, applied: 6, kinds: T },
-  "yield, seed 5": { hash: 3702019696, tick: 201, winner: 1, battleStart: 90, applied: 6, kinds: "steer,target,yield" },
+  "default fleet, seed 1": { hash: 197162718, tick: 488, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
+  "default fleet, seed 7": { hash: 2042013246, tick: 523, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
+  "default fleet, seed 42": { hash: 1496171766, tick: 965, winner: 0, battleStart: 90, applied: 7, kinds: NO_CLEAR },
+  "fighters and rammers, seed 3": { hash: 1026256381, tick: 740, winner: 1, battleStart: 90, applied: 7, kinds: NO_CLEAR },
+  "fighters and rammers, seed 99": { hash: 1348612606, tick: 571, winner: 0, battleStart: 90, applied: 8, kinds: ALL },
+  "yield, seed 5": { hash: 1662744384, tick: 201, winner: 1, battleStart: 90, applied: 7, kinds: "mark,steer,waypoint,yield" },
 };
 
 describe("golden replays", () => {

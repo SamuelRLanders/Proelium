@@ -46,7 +46,7 @@ The first taste of the new game: inside one hex, flying the flagship with a flee
 - [x] The flagship: flown by the player with the cursor (a dead zone around it holds it still), camera follows it, needs no charge. Steering is recorded as changes in direction scheduled for a tick, so replays still work.
 - [x] Behaviors as rule lists (first matching if-then rule wins), per ship class. For now one default for every class: attack enemies in sight, else circle the waypoint or the centre.
 - [ ] More default behaviors: follow the flagship, guard the center, patrol the edge (deferred until they have something to do).
-- [ ] Flagship powers: assign a target to an enemy ship; one special weapon.
+- [x] Flagship powers: mark an enemy ship (every ship that sees it attacks it) and set waypoints. The special weapon is deferred: a plain laser for now.
 - [x] Start the new roster: Flagship, Fighter and Rammer, replacing the old classes (stats are first guesses).
 - [ ] A bot fleet enters the hex and fights. Battle ends when one side has no ships.
 - [ ] Global pause.

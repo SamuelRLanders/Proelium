@@ -298,6 +298,8 @@ Battles are the core of the game: large fleets of specialized, programmed ships 
 
 - Attacking and defending work the same way: both fleets fight each other.
 - The flagship is how the player takes part. It fires special weapons and assigns targets to individual enemy ships.
+- **Marking:** clicking an enemy ship marks it. Every one of the player's ships that can see the marked ship attacks it ahead of anything else; ships that can't see it carry on as before. The mark lasts until it's cleared or the ship is destroyed. One mark at a time.
+- **Waypoints:** clicking empty space sets a waypoint. Ships with no enemy in sight head there and circle it instead of the hex centre, until it's cleared.
 - In battles against bots, the player can pause to study the field. Pausing is global: the whole game stops, in every hex.
 - Ships behave according to the programs set at the flagship terminal.
 - Ships use charge faster in battle because of their high output. Supply ships become crucial for carrying energy to ships to keep them running.
@@ -535,6 +537,7 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Flagship weapon | For now the flagship fires a laser on its own at enemies in range, like other ships. | One special weapon. | The special weapon will change as the game develops; a plain laser lets the flagship take part now. |
 | Bot flagships | Bot fleets have no flagship for now. | Undefined. | Bot flagships matter once information exists (destroying one is how it's gained). |
 | Default behavior (prototype) | Ships run rule lists (first matching if-then rule wins). For now every class runs one default: attack an enemy in sight; otherwise circle the player's waypoint, or else the hex centre. Follow, guard and patrol defaults come later. | Distinct defaults per ship type (follow, harvest, patrol, guard) from the start. | Keeps the battles that already work while the rule system is built; the per-type defaults need harvesting and moves to mean anything. |
+| Flagship targeting | Click an enemy to mark it: every ship that sees it focuses it (one mark at a time, kept until cleared or destroyed). Click empty space to set a waypoint idle ships circle. | Assigning targets to individual ships. | One click directs the whole fleet; per-ship orders would be too fiddly in real time. |
 | Flying the flagship | Cursor steering with a dead zone: inside a circle around the flagship covering about 20% of the screen it holds still; outside it heads toward the cursor, steering smoothly. The camera keeps the flagship centred; the map can't be dragged or panned while it follows. | Keyboard flying (the roadmap's first idea). | Easy to stop (bring the cursor in) and easy to manoeuvre, with one hand on the mouse. |
 
 ## Open questions and benched ideas

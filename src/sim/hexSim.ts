@@ -25,9 +25,10 @@ import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from 
  * ship's index is a stable id for the renderer; across hexes ships are known by global id.
  *
  * Movement: each ship only sees enemies within DETECTION_RANGE, and acts on its class's program
- * (programs.ts). The default: attack the nearest enemy it sees; with none in sight fly to its
- * side's target point, or else to the map center, and circle it there. A flagship is flown by its player instead (steer inputs): it goes where it's
- * steered, or holds still, and only picks its own targets to fire at.
+ * (programs.ts). The default: attack the enemy it sees (the one its player marked, if in sight,
+ * else the nearest); with none in sight fly to its side's waypoint, or else to the map center,
+ * and circle it there. A flagship is flown by its player instead (steer inputs): it goes where
+ * it's steered, or holds still, and only picks its own targets to fire at.
  */
 
 export const PLAYER = 0;
@@ -64,17 +65,17 @@ export interface ShipPlacement {
 }
 
 /** Sets the point the player's ships head for when they see no enemy. */
-export interface TargetInput {
-  kind: "target";
+export interface WaypointInput {
+  kind: "waypoint";
   tick: number;
   player: number;
   x: number;
   y: number;
 }
 
-/** Clears the player's target point: idle ships go back to heading for the map center. */
-export interface ClearTargetInput {
-  kind: "clearTarget";
+/** Clears the player's waypoint: idle ships go back to heading for the map center. */
+export interface ClearWaypointInput {
+  kind: "clearWaypoint";
   tick: number;
   player: number;
 }
@@ -91,6 +92,24 @@ export interface SteerInput {
   dy: number;
 }
 
+/**
+ * Marks an enemy ship, named by its global id: every one of the player's ships that sees it
+ * attacks it ahead of anything else. The mark lasts until it's cleared or the ship is destroyed.
+ */
+export interface MarkInput {
+  kind: "mark";
+  tick: number;
+  player: number;
+  gid: number;
+}
+
+/** Clears the player's mark. */
+export interface ClearMarkInput {
+  kind: "clearMark";
+  tick: number;
+  player: number;
+}
+
 /** During battle, a player gives up: the battle ends at once and the other side wins. */
 export interface YieldInput {
   kind: "yield";
@@ -98,7 +117,7 @@ export interface YieldInput {
   player: number;
 }
 
-export type Input = TargetInput | ClearTargetInput | SteerInput | YieldInput;
+export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput | YieldInput;
 
 const RAM = 0, LASER = 1;
 
@@ -219,10 +238,12 @@ export class HexSim {
   /** Each ship's global id in the world's ShipRegistry: permanent, unlike its slot here. */
   readonly gid = new Int32Array(MAX_SHIPS);
 
-  /** Each player's target point, if set: idle ships fly there instead of to the center. */
-  readonly hasTarget: [boolean, boolean] = [false, false];
-  readonly targetX: [number, number] = [0, 0];
-  readonly targetY: [number, number] = [0, 0];
+  /** Each player's waypoint, if set: idle ships fly there instead of to the center. */
+  readonly hasWaypoint: [boolean, boolean] = [false, false];
+  readonly waypointX: [number, number] = [0, 0];
+  readonly waypointY: [number, number] = [0, 0];
+  /** The enemy ship each player has marked (its slot here), or -1. */
+  readonly mark: [number, number] = [-1, -1];
   /** Each player's flagship steering: a unit direction, or (0, 0) to hold still. */
   readonly steerX: [number, number] = [0, 0];
   readonly steerY: [number, number] = [0, 0];
@@ -323,18 +344,29 @@ export class HexSim {
     const p = input.player;
     if (p !== PLAYER && p !== ENEMY) return false;
     switch (input.kind) {
-      case "target": {
+      case "waypoint": {
         if (!Number.isFinite(input.x) || !Number.isFinite(input.y)) return false;
         const pt = [input.x, input.y];
         confinePoint(this.arena, pt);
-        this.hasTarget[p] = true;
-        this.targetX[p] = pt[0]!;
-        this.targetY[p] = pt[1]!;
+        this.hasWaypoint[p] = true;
+        this.waypointX[p] = pt[0]!;
+        this.waypointY[p] = pt[1]!;
         return true;
       }
-      case "clearTarget":
-        if (!this.hasTarget[p]) return false;
-        this.hasTarget[p] = false;
+      case "clearWaypoint":
+        if (!this.hasWaypoint[p]) return false;
+        this.hasWaypoint[p] = false;
+        return true;
+      case "mark": {
+        if (!Number.isInteger(input.gid) || this.registry.hexOf(input.gid) !== this.hexId) return false;
+        const m = this.registry.slotOf(input.gid);
+        if (!this.alive[m] || this.team[m] === p || this.mark[p] === m) return false;
+        this.mark[p] = m;
+        return true;
+      }
+      case "clearMark":
+        if (this.mark[p] < 0) return false;
+        this.mark[p] = -1;
         return true;
       case "steer": {
         const { dx, dy } = input;
@@ -433,16 +465,26 @@ export class HexSim {
     const s = CLASS_STATS[this.cls[i]!]!;
     const x = this.x, y = this.y;
 
-    // Targeting: keep the current target while it's alive and in sight, and re-search for the
-    // nearest visible enemy every few ticks.
-    // A ship with nothing in sight also waits for its next search rather than searching every tick.
+    // Targeting: the enemy its player marked, whenever it's in sight. Otherwise keep the current
+    // target while it's alive and in sight, and re-search for the nearest visible enemy every few
+    // ticks. A ship with nothing in sight also waits for its next search rather than searching every tick.
+    const team = this.team[i] as 0 | 1;
     let t = this.target[i]!;
+    const m = this.mark[team];
+    let marked = false;
+    if (m >= 0) {
+      const ex = x[m]! - x[i]!, ey = y[m]! - y[i]!;
+      marked = ex * ex + ey * ey <= DETECTION_RANGE_SQ;
+    }
     let lost = false;
-    if (t >= 0) {
+    if (marked) {
+      t = m;
+      this.target[i] = m;
+    } else if (t >= 0) {
       const ex = x[t]! - x[i]!, ey = y[t]! - y[i]!;
       lost = !this.alive[t] || ex * ex + ey * ey > DETECTION_RANGE_SQ;
     }
-    if (lost || --this.retarget[i]! <= 0) {
+    if (!marked && (lost || --this.retarget[i]! <= 0)) {
       t = this.nearestEnemy(i);
       this.target[i] = t;
       this.retarget[i] = RETARGET_TICKS + (i % RETARGET_TICKS);
@@ -450,7 +492,6 @@ export class HexSim {
 
     if (this.cooldown[i]! > 0) this.cooldown[i]!--;
 
-    const team = this.team[i] as 0 | 1;
     // A flagship is flown by its player: it goes where it's steered and fires at whatever it sees in range.
     const piloted = this.flagship[team] === i;
     let dvx = 0, dvy = 0;
@@ -458,11 +499,18 @@ export class HexSim {
       dvx = this.steerX[team] * s.speed;
       dvy = this.steerY[team] * s.speed;
       if (t >= 0 && s.attack === LASER && this.cooldown[i] === 0) {
-        const dx = x[t]! - x[i]!, dy = y[t]! - y[i]!;
+        let f = t;
+        let dx = x[f]! - x[i]!, dy = y[f]! - y[i]!;
+        if (marked && dx * dx + dy * dy > s.rangeSq) {
+          // The mark is in sight but out of range: shoot the nearest enemy meanwhile.
+          f = this.nearestEnemy(i);
+          dx = x[f]! - x[i]!;
+          dy = y[f]! - y[i]!;
+        }
         if (dx * dx + dy * dy <= s.rangeSq) {
           this.cooldown[i] = s.cooldown;
-          this.shots.push(i, t);
-          this.damage(t, s.damage);
+          this.shots.push(i, f);
+          this.damage(f, s.damage);
         }
       }
     } else {
@@ -518,9 +566,9 @@ export class HexSim {
         }
       } else if (act === DO_ORBIT_WAYPOINT || act === DO_ORBIT_CENTER) {
         // Head for the side's target point (or the map center) and circle it.
-        const way = act === DO_ORBIT_WAYPOINT && this.hasTarget[team];
-        const gx = way ? this.targetX[team] : this.arena.cx;
-        const gy = way ? this.targetY[team] : this.arena.cy;
+        const way = act === DO_ORBIT_WAYPOINT && this.hasWaypoint[team];
+        const gx = way ? this.waypointX[team] : this.arena.cx;
+        const gy = way ? this.waypointY[team] : this.arena.cy;
         const dx = gx - x[i]!, dy = gy - y[i]!;
         const d = Math.sqrt(dx * dx + dy * dy);
         const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
@@ -595,7 +643,7 @@ export class HexSim {
     const prog = this.programs[this.cls[i]!]!;
     for (let k = 0; k < prog.length; k += 2) {
       const c = prog[k]!;
-      if (c === IF_ALWAYS || (c === IF_ENEMY && t >= 0) || (c === IF_WAYPOINT && this.hasTarget[team])) return prog[k + 1]!;
+      if (c === IF_ALWAYS || (c === IF_ENEMY && t >= 0) || (c === IF_WAYPOINT && this.hasWaypoint[team])) return prog[k + 1]!;
     }
     return DO_NOTHING;
   }
@@ -685,6 +733,8 @@ export class HexSim {
     this.registry.release(this.gid[i]!);
     const team = this.team[i] as 0 | 1;
     if (this.flagship[team] === i) this.flagship[team] = -1;
+    const other = team === PLAYER ? ENEMY : PLAYER;
+    if (this.mark[other] === i) this.mark[other] = -1;
   }
 
   private checkEnd(): void {
@@ -711,8 +761,8 @@ export function stateHash(b: HexSim): number {
   mix(b.hp);
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
   for (const p of [0, 1] as const) {
-    h = Math.imul(h ^ (b.hasTarget[p] ? 1 : 0), 0x01000193);
-    const w = new Uint32Array(new Float64Array([b.targetX[p], b.targetY[p], b.steerX[p], b.steerY[p]]).buffer);
+    h = Math.imul(h ^ (b.hasWaypoint[p] ? 1 : 0), 0x01000193);
+    const w = new Uint32Array(new Float64Array([b.waypointX[p], b.waypointY[p], b.steerX[p], b.steerY[p], b.mark[p]]).buffer);
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
   }
   h = Math.imul(h ^ (b.yielded + 1), 0x01000193);

@@ -18,6 +18,8 @@ const MIN_SHIP_ZOOM = 0.4;
 const EDGE_REVEAL = 400;
 /** The arena edge is drawn in segments of this length, each with its own brightness. */
 const EDGE_BIN = 50;
+/** A click this close to an enemy ship (screen pixels, beyond its hull) picks it. */
+const PICK_SLOP_PX = 10;
 /** Keyboard panning speed, screen pixels per second. */
 const KEY_PAN_SPEED = 900;
 
@@ -328,8 +330,14 @@ export class BattleRenderer {
     const halfW = this.screenW / 2 / this.cam.zoom, halfH = this.screenH / 2 / this.cam.zoom;
     const x0 = Math.max(0, this.cam.x - halfW), y0 = Math.max(0, this.cam.y - halfH);
     const x1 = Math.min(f.width, this.cam.x + halfW), y1 = Math.min(f.height, this.cam.y + halfH);
-    if (f.target) {
-      const tx = ox + f.target.x * m, ty = oy + f.target.y * m;
+    if (f.mark >= 0 && f.alive[f.mark]) {
+      const mx = ox + this.interp[f.mark * 2]! * m, my = oy + this.interp[f.mark * 2 + 1]! * m;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx - 3.5, my - 3.5, 7, 7);
+    }
+    if (f.waypoint) {
+      const tx = ox + f.waypoint.x * m, ty = oy + f.waypoint.y * m;
       ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -343,6 +351,28 @@ export class BattleRenderer {
   }
 
   // ---------- Queries ----------
+
+  /**
+   * The enemy ship under screen point (sx, sy) in host pixels (the nearest one, within a few
+   * pixels of its hull), or -1.
+   */
+  pickEnemy(sx: number, sy: number): number {
+    const f = this.curr;
+    if (!f) return -1;
+    const p = this.screenToWorldRaw(sx, sy);
+    const shipScale = Math.max(1, MIN_SHIP_ZOOM / this.cam.zoom);
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < f.count; i++) {
+      if (!f.alive[i] || f.team[i] === 0) continue;
+      const d = Math.hypot(this.interp[i * 2]! - p.x, this.interp[i * 2 + 1]! - p.y);
+      const reach = SHIP_CLASSES[SHIP_CLASS_IDS[f.cls[i]!]!].radius * shipScale + PICK_SLOP_PX / this.cam.zoom;
+      if (d <= reach && d < bestD) {
+        best = i;
+        bestD = d;
+      }
+    }
+    return best;
+  }
 
   /** Current zoom, screen pixels per world unit. */
   get zoom(): number {
@@ -417,7 +447,11 @@ export class BattleRenderer {
     // Effects. Line widths are in screen pixels.
     const g = this.fx.clear();
     const lw = 1 / zoom;
-    if (f.target) this.drawTarget(g, f.target.x, f.target.y, zoom, now);
+    if (f.waypoint) this.drawWaypoint(g, f.waypoint.x, f.waypoint.y, zoom, now);
+    if (f.mark >= 0 && f.alive[f.mark]) {
+      const r = SHIP_CLASSES[SHIP_CLASS_IDS[f.cls[f.mark]!]!].radius * shipScale;
+      this.drawMark(g, this.interp[f.mark * 2]!, this.interp[f.mark * 2 + 1]!, r, zoom, now);
+    }
     this.beams = this.beams.filter((b) => now - b.born < BEAM_LIFE_MS && b.from < f.count && b.to < f.count);
     for (const b of this.beams) {
       const a = 1 - (now - b.born) / BEAM_LIFE_MS;
@@ -461,8 +495,21 @@ export class BattleRenderer {
     return out;
   }
 
-  /** The player's target point: a reticle of constant screen size with a slow pulse. */
-  private drawTarget(g: Graphics, x: number, y: number, zoom: number, now: number): void {
+  /** The marked enemy: four corner brackets around its hull, slowly breathing in and out. */
+  private drawMark(g: Graphics, x: number, y: number, hull: number, zoom: number, now: number): void {
+    const px = 1 / zoom;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    const h = hull + (7 + pulse * 3) * px; // half the bracket box
+    const arm = Math.max(4 * px, h * 0.45);
+    for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+      const cx = x + sx * h, cy = y + sy * h;
+      g.moveTo(cx - sx * arm, cy).lineTo(cx, cy).lineTo(cx, cy - sy * arm);
+    }
+    g.stroke({ width: px * 1.4, color: 0xffffff, alpha: 0.95 });
+  }
+
+  /** The player's waypoint: a reticle of constant screen size with a slow pulse. */
+  private drawWaypoint(g: Graphics, x: number, y: number, zoom: number, now: number): void {
     const px = 1 / zoom;
     const pulse = 0.5 + 0.5 * Math.sin(now / 320);
     const r = 11 * px;

@@ -131,7 +131,7 @@ describe("HexSim", () => {
 
   it("runs the same when started later on the global clock, just shifted in time", () => {
     const shift = (inputs: Input[], by: number) => inputs.map((i) => ({ ...i, tick: i.tick + by }));
-    const inputs: Input[] = [{ kind: "target", tick: 40, player: PLAYER, x: 600, y: 600 }];
+    const inputs: Input[] = [{ kind: "waypoint", tick: 40, player: PLAYER, x: 600, y: 600 }];
     const a = run(setup(), inputs, 600);
     const b = run(setup({ startTick: 5000 }), shift(inputs, 5000), 5600);
     expect(b.tick).toBe(a.tick + 5000);
@@ -264,26 +264,26 @@ describe("HexSim", () => {
 
     it("follows the target point, and goes back to the centre when it's cleared", () => {
       const b = lone(C.x - 1400, C.y + 1500);
-      b.queue({ kind: "target", tick: b.tick, player: PLAYER, x: C.x - 1300, y: C.y + 400 });
+      b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: C.x - 1300, y: C.y + 400 });
       for (let t = 0; t < 30 * 20; t++) b.step();
       expect(Math.hypot(b.x[0]! - (C.x - 1300), b.y[0]! - (C.y + 400))).toBeLessThan(450);
-      b.queue({ kind: "clearTarget", tick: b.tick, player: PLAYER });
+      b.queue({ kind: "clearWaypoint", tick: b.tick, player: PLAYER });
       for (let t = 0; t < 30 * 30; t++) b.step();
       expect(Math.hypot(b.x[0]! - C.x, b.y[0]! - C.y)).toBeLessThan(450);
-      expect(b.inputLog.map((i) => i.kind)).toEqual(["target", "clearTarget"]);
+      expect(b.inputLog.map((i) => i.kind)).toEqual(["waypoint", "clearWaypoint"]);
     });
 
     it("moves a target point set outside the arena onto its edge", () => {
       const b = lone(C.x, C.y);
-      b.queue({ kind: "target", tick: b.tick, player: PLAYER, x: -500, y: C.y });
+      b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: -500, y: C.y });
       b.step();
-      expect(b.targetX[PLAYER]).toBeCloseTo(0, 6);
-      expect(b.targetY[PLAYER]).toBeCloseTo(C.y, 6);
+      expect(b.waypointX[PLAYER]).toBeCloseTo(0, 6);
+      expect(b.waypointY[PLAYER]).toBeCloseTo(C.y, 6);
     });
 
     it("attacks an enemy it can see instead of going to the target", () => {
       const b = lone(C.x, C.y - 1500, true);
-      b.queue({ kind: "target", tick: b.tick, player: PLAYER, x: C.x - 1500, y: C.y + 800 });
+      b.queue({ kind: "waypoint", tick: b.tick, player: PLAYER, x: C.x - 1500, y: C.y + 800 });
       for (let t = 0; t < 30 * 20 && b.phase !== "over"; t++) b.step();
       expect(b.phase).toBe("over"); // it went for the enemy in sight and settled it
     });
@@ -358,6 +358,84 @@ describe("HexSim", () => {
       expect(b.phase).toBe("over");
       expect(b.winner).toBe(PLAYER);
       expect(b.x[0]).toBe(1000); // it kept its own course
+    });
+  });
+
+  describe("marking an enemy", () => {
+    /** Three player fighters in a row, two enemy fighters near them and one far off. */
+    function skirmish(): HexSim {
+      const b = placed([
+        at(PLAYER, "fighter", 1000, 1500),
+        at(PLAYER, "fighter", 1000, 1540),
+        at(PLAYER, "fighter", 1000, 1580),
+        at(ENEMY, "fighter", 1150, 1500), // nearest to every player ship
+        at(ENEMY, "fighter", 1400, 1580),
+        at(ENEMY, "fighter", 2400, 1500), // out of everyone's sight
+      ]);
+      for (const i of [3, 4, 5]) b.hp[i] = 1000; // nobody dies during the test
+      return b;
+    }
+    const mark = (b: HexSim, gid: number) => b.queue({ kind: "mark", tick: b.tick, player: PLAYER, gid });
+
+    it("turns every ship that sees the marked enemy onto it", () => {
+      const b = skirmish();
+      b.step();
+      expect([...b.target.subarray(0, 3)]).toEqual([3, 3, 3]);
+      mark(b, b.gid[4]!);
+      b.step();
+      expect(b.mark[PLAYER]).toBe(4);
+      expect([...b.target.subarray(0, 3)]).toEqual([4, 4, 4]);
+      for (let t = 0; t < 60; t++) b.step();
+      expect([...b.target.subarray(0, 3)]).toEqual([4, 4, 4]); // and stays on it
+      expect(b.hp[4]).toBeLessThan(1000);
+    });
+
+    it("leaves ships that can't see the mark on their own targets", () => {
+      const b = skirmish();
+      mark(b, b.gid[5]!);
+      b.step();
+      expect(b.mark[PLAYER]).toBe(5);
+      expect([...b.target.subarray(0, 3)]).toEqual([3, 3, 3]);
+    });
+
+    it("forgets the mark when it's cleared or the ship is destroyed", () => {
+      const b = skirmish();
+      mark(b, b.gid[4]!);
+      b.step();
+      b.queue({ kind: "clearMark", tick: b.tick, player: PLAYER });
+      b.step();
+      expect(b.mark[PLAYER]).toBe(-1);
+
+      mark(b, b.gid[4]!);
+      b.hp[4] = 1;
+      for (let t = 0; t < 60 && b.alive[4]; t++) b.step();
+      expect(b.alive[4]).toBe(0);
+      expect(b.mark[PLAYER]).toBe(-1);
+    });
+
+    it("only accepts a living enemy in this hex, and logs only changes", () => {
+      const b = skirmish();
+      mark(b, b.gid[0]!); // own ship
+      mark(b, 999); // no such ship
+      mark(b, 1.5);
+      mark(b, b.gid[3]!);
+      mark(b, b.gid[3]!); // already marked
+      b.queue({ kind: "clearMark", tick: b.tick, player: ENEMY }); // nothing to clear
+      b.step();
+      expect(b.inputLog.map((i) => i.kind)).toEqual(["mark"]);
+      expect(b.mark[PLAYER]).toBe(3);
+    });
+
+    it("has the flagship shoot the nearest enemy while the mark is out of its range", () => {
+      const b = placed([at(PLAYER, "flagship", 1000, 1500), at(ENEMY, "fighter", 1100, 1500), at(ENEMY, "fighter", 1500, 1500)]);
+      b.hp[1] = b.hp[2] = 1000;
+      mark(b, b.gid[2]!);
+      const hit = new Set<number>();
+      for (let t = 0; t < 30; t++) {
+        b.step();
+        for (let k = 0; k < b.shots.length; k += 2) if (b.shots[k] === 0) hit.add(b.shots[k + 1]!);
+      }
+      expect([...hit]).toEqual([1]);
     });
   });
 

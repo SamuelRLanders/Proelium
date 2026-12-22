@@ -43,7 +43,8 @@ interface Hud {
   /** Whole seconds the battle lasted (only filled in once it's over). */
   elapsed: number;
   alive: [number, number];
-  hasTarget: boolean;
+  hasWaypoint: boolean;
+  hasMark: boolean;
 }
 
 /** Arena size: centre to vertex, in world units (ships are ~5-30 units long). */
@@ -97,7 +98,8 @@ function toHud(frame: Frame): Hud {
     yielded: frame.yielded,
     elapsed: over && frame.battleStartTick >= 0 ? Math.floor((frame.tick - frame.battleStartTick) / TICK_RATE) : 0,
     alive: frame.aliveCount,
-    hasTarget: frame.target !== null,
+    hasWaypoint: frame.waypoint !== null,
+    hasMark: frame.mark >= 0,
   };
 }
 
@@ -106,7 +108,8 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.phase === b.phase &&
     a.winner === b.winner &&
     a.elapsed === b.elapsed &&
-    a.hasTarget === b.hasTarget &&
+    a.hasWaypoint === b.hasWaypoint &&
+    a.hasMark === b.hasMark &&
     (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1]))
   );
 }
@@ -225,8 +228,8 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
 
-  // Drag (or the right/middle mouse button) moves the map when the camera is free; a click sets
-  // the target point. Two fingers pinch-zoom.
+  // Drag (or the right/middle mouse button) moves the map when the camera is free. A click on an
+  // enemy ship marks it, and anywhere else sets the waypoint. Two fingers pinch-zoom.
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!rendererRef.current) return;
     const s = local(e, e.currentTarget);
@@ -276,10 +279,15 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     const wasPress = pointersRef.current.size === 1 && gestureRef.current === "pan" && pressRef.current && !pressRef.current.moved;
     pointersRef.current.delete(e.pointerId);
     if (wasPress && e.type === "pointerup" && frameRef.current && frameRef.current.phase !== "over") {
-      // A click (not a drag) sends the fleet there.
+      // A click (not a drag): mark the enemy ship under it, or else send the fleet there.
       const s = local(e, e.currentTarget);
-      const p = rendererRef.current?.screenToWorld(s.x, s.y);
-      if (p) clientRef.current?.setTarget(p);
+      const r = rendererRef.current, client = clientRef.current, frame = frameRef.current;
+      const enemy = r ? r.pickEnemy(s.x, s.y) : -1;
+      if (enemy >= 0) client?.mark(frame.gid[enemy]!);
+      else {
+        const p = r?.screenToWorld(s.x, s.y);
+        if (p) client?.setWaypoint(p);
+      }
     }
     if (pointersRef.current.size === 1 && gestureRef.current === "pinch") {
       gestureRef.current = "pan"; // lifting one finger of a pinch keeps panning
@@ -393,13 +401,17 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
           </span>
           {!over && (
             <div className="battle-action">
-              {hud.hasTarget ? (
-                <button type="button" className="code-btn" onClick={() => clientRef.current?.setTarget(null)} title="Clear the target point">
-                  clear_target()
+              {hud.hasMark && (
+                <button type="button" className="code-btn" onClick={() => clientRef.current?.mark(null)} title="Clear the marked enemy">
+                  clear_mark()
                 </button>
-              ) : (
-                <span className="battle-note">// click the map to set a target</span>
               )}
+              {hud.hasWaypoint && (
+                <button type="button" className="code-btn" onClick={() => clientRef.current?.setWaypoint(null)} title="Clear the waypoint">
+                  clear_waypoint()
+                </button>
+              )}
+              {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
             </div>
           )}
           {hud.phase === "battle" && (

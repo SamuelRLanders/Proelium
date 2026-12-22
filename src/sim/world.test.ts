@@ -10,7 +10,7 @@ const hexSetup = (seed: number, playerFleet = defaultFleet()): HexSetup => ({ se
 const twoHexes = (): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2) }] });
 
 /** A target point for hex `to`. */
-const target = (to: { q: number; r: number }, tick: number, x: number, y: number): HexInput => ({ to, kind: "target", tick, player: PLAYER, x, y });
+const target = (to: { q: number; r: number }, tick: number, x: number, y: number): HexInput => ({ to, kind: "waypoint", tick, player: PLAYER, x, y });
 
 function run(setup: WorldSetup, inputs: HexInput[], ticks: number): World {
   const w = new World(setup);
@@ -25,14 +25,14 @@ describe("World", () => {
     const a = w.hexes[0]!, b = w.hexes[1]!;
     expect(w.hexAt(A)).toBe(a);
     expect(w.hexAt(B)).toBe(b);
-    expect([a.targetX[PLAYER], a.targetY[PLAYER]]).toEqual([100, 900]);
-    expect([b.targetX[PLAYER], b.targetY[PLAYER]]).toEqual([1200, 700]);
+    expect([a.waypointX[PLAYER], a.waypointY[PLAYER]]).toEqual([100, 900]);
+    expect([b.waypointX[PLAYER], b.waypointY[PLAYER]]).toEqual([1200, 700]);
     expect(w.inputLog).toHaveLength(2);
   });
 
   it("drops inputs for a hex that isn't simulated", () => {
     const w = run(twoHexes(), [target({ q: 5, r: 5 }, 0, 100, 100)], 5);
-    expect(w.hexes.every((h) => !h.hasTarget[PLAYER])).toBe(true);
+    expect(w.hexes.every((h) => !h.hasWaypoint[PLAYER])).toBe(true);
     expect(w.inputLog).toHaveLength(0);
   });
 
@@ -61,12 +61,12 @@ describe("World", () => {
     const inputs: HexInput[] = [
       target(A, 10, 300, 1500),
       target(B, 30, 2000, 1500),
-      { to: B, kind: "clearTarget", tick: 200, player: PLAYER },
-      { to: A, kind: "clearTarget", tick: 5, player: PLAYER }, // ignored: no target yet
+      { to: B, kind: "clearWaypoint", tick: 200, player: PLAYER },
+      { to: A, kind: "clearWaypoint", tick: 5, player: PLAYER }, // ignored: no target yet
     ];
     const a = run(twoHexes(), inputs, 600);
     const b = run(twoHexes(), a.inputLog as HexInput[], 600);
-    expect(a.inputLog.map((i) => i.kind)).toEqual(["target", "target", "clearTarget"]);
+    expect(a.inputLog.map((i) => i.kind)).toEqual(["waypoint", "waypoint", "clearWaypoint"]);
     expect(b.hexes.map(stateHash)).toEqual(a.hexes.map(stateHash));
   });
 

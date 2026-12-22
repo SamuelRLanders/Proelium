@@ -14,10 +14,17 @@ export class BattleClient {
     this.send({ type: "start", setup });
   }
 
-  /** Sets the point idle ships head for (null clears it). Returns its seq. */
-  setTarget(point: { x: number; y: number } | null): number {
+  /** Sets the waypoint idle ships head for (null clears it). Returns its seq. */
+  setWaypoint(point: { x: number; y: number } | null): number {
     const seq = ++this.seq;
-    this.send({ type: "target", seq, point });
+    this.send({ type: "waypoint", seq, point });
+    return seq;
+  }
+
+  /** Marks the enemy ship with this global id (null clears the mark). Returns its seq. */
+  mark(gid: number | null): number {
+    const seq = ++this.seq;
+    this.send({ type: "mark", seq, gid });
     return seq;
   }
 

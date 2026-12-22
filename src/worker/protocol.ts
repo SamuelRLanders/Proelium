@@ -5,8 +5,10 @@ import type { WorldSetup } from "../sim/world";
 export type ToWorker =
   /** Start a world. The prototype shows its first hex, where the human player fights. */
   | { type: "start"; setup: WorldSetup }
-  /** Set (or with null, clear) the point idle ships head for. `seq` increases with each request. */
-  | { type: "target"; seq: number; point: { x: number; y: number } | null }
+  /** Set (or with null, clear) the waypoint idle ships head for. `seq` increases with each request. */
+  | { type: "waypoint"; seq: number; point: { x: number; y: number } | null }
+  /** Mark the enemy ship with this global id (or with null, clear the mark). */
+  | { type: "mark"; seq: number; gid: number | null }
   /**
    * Steer the flagship toward (dx, dy), or hold still with (0, 0). Sent as often as the pointer
    * moves: the worker passes on at most one change per tick.
@@ -30,8 +32,10 @@ export interface Frame {
   battleStartTick: number;
   /** Real milliseconds per sim tick at the current playback speed (for interpolation). */
   tickMs: number;
-  /** The human player's target point, or null. */
-  target: { x: number; y: number } | null;
+  /** The human player's waypoint, or null. */
+  waypoint: { x: number; y: number } | null;
+  /** Slot of the enemy ship the human player marked, or -1. */
+  mark: number;
   /** Arena size: centre to vertex. The arena is a pointy-top hexagon centred in its bounding box. */
   radius: number;
   /** The arena's bounding box. */
@@ -41,6 +45,8 @@ export interface Frame {
   /** Per ship: x, y, heading x, heading y. */
   pos: Float32Array;
   team: Uint8Array;
+  /** Each ship's global id. */
+  gid: Int32Array;
   cls: Uint8Array;
   alive: Uint8Array;
   /** [shooter, target] pairs since the previous frame. */
@@ -52,6 +58,6 @@ export interface Frame {
   aliveCount: [number, number];
   /** Slot of the human player's flagship, or -1 once it's destroyed. */
   flagship: number;
-  /** Highest request seq (target, yield) the worker has passed on to the sim. */
+  /** Highest request seq (waypoint, mark, yield) the worker has passed on to the sim. */
   lastSeq: number;
 }

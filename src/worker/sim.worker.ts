@@ -52,14 +52,20 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       timer = setInterval(loop, 1000 / 60);
       post();
       break;
-    case "target":
+    case "waypoint":
       lastSeq = msg.seq;
       if (battle && battle.phase !== "over") {
         send(
           msg.point
-            ? { kind: "target", player: PLAYER, x: msg.point.x, y: msg.point.y }
-            : { kind: "clearTarget", player: PLAYER },
+            ? { kind: "waypoint", player: PLAYER, x: msg.point.x, y: msg.point.y }
+            : { kind: "clearWaypoint", player: PLAYER },
         );
+      }
+      break;
+    case "mark":
+      lastSeq = msg.seq;
+      if (battle && battle.phase !== "over") {
+        send(msg.gid === null ? { kind: "clearMark", player: PLAYER } : { kind: "mark", player: PLAYER, gid: msg.gid });
       }
       break;
     case "steer":
@@ -126,13 +132,15 @@ function post(): void {
     yielded: b.yielded,
     battleStartTick: b.battleStartTick,
     tickMs: TICK_MS / speed,
-    target: b.hasTarget[PLAYER] ? { x: b.targetX[PLAYER], y: b.targetY[PLAYER] } : null,
+    waypoint: b.hasWaypoint[PLAYER] ? { x: b.waypointX[PLAYER], y: b.waypointY[PLAYER] } : null,
+    mark: b.mark[PLAYER],
     radius: b.arena.radius,
     width: b.width,
     height: b.height,
     count: n,
     pos,
     team: b.team.slice(0, n),
+    gid: b.gid.slice(0, n),
     cls: b.cls.slice(0, n),
     alive: b.alive.slice(0, n),
     shots: Int32Array.from(shots),
@@ -146,7 +154,7 @@ function post(): void {
   deaths.length = 0;
   rams.length = 0;
   self.postMessage(frame, [
-    frame.pos.buffer, frame.team.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer,
+    frame.pos.buffer, frame.team.buffer, frame.gid.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer,
     frame.deaths.buffer, frame.rams.buffer,
   ]);
 }
