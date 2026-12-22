@@ -1,5 +1,5 @@
 import { fleetCost, fleetShipCount, POINT_CAP, type Fleet } from "../../sim/fleet";
-import { SHIP_CLASS_IDS } from "../../sim/shipClasses";
+import { FLEET_CLASS_IDS } from "../../sim/shipClasses";
 import { ShipGlyph } from "../ShipGlyph";
 import { Comment, Readout, TerminalDialog } from "../TerminalDialog";
 import type { BaseLayout, BuildingType } from "../../base/baseLayout";
@@ -93,7 +93,7 @@ export function StructureDialog({ id, fleet, layout, onClose, onBattle, onFleet 
           <Comment>every ship you own, holding orbit around your star.</Comment>
           <Readout rows={[["total", fleetLine]]} />
           <ul className="term-ships">
-            {SHIP_CLASS_IDS.filter((c) => fleet[c] > 0).map((c) => (
+            {FLEET_CLASS_IDS.filter((c) => fleet[c] > 0).map((c) => (
               <li key={c}>
                 <span className="term-ship-glyph">
                   <ShipGlyph classId={c} scale={1.1} />

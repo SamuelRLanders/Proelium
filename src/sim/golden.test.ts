@@ -21,21 +21,21 @@ const MAX_TICKS = 30 * 240;
 function scenario(name: string, seed: number, fleet: Fleet, extra: Input[] = []): Scenario {
   const inputs: Input[] = [
     { kind: "target", tick: 20, player: PLAYER, x: 600, y: 900 },
-    { kind: "target", tick: 300, player: PLAYER, x: 2000, y: 2500 },
-    { kind: "clearTarget", tick: 600, player: PLAYER },
+    { kind: "target", tick: 200, player: PLAYER, x: 2000, y: 2500 },
+    { kind: "clearTarget", tick: 360, player: PLAYER },
     ...extra,
   ];
   return { name, setup: { seed, radius: 1600, playerFleet: fleet }, inputs };
 }
 
-const allClasses: Fleet = { ...emptyFleet(), drone: 4, interceptor: 4, fighter: 4, heavyFighter: 3, missileBoat: 3, frigate: 2 };
+const allClasses: Fleet = { ...emptyFleet(), fighter: 15, rammer: 12 };
 
 const SCENARIOS: Scenario[] = [
   scenario("default fleet, seed 1", 1, defaultFleet()),
   scenario("default fleet, seed 7", 7, defaultFleet()),
   scenario("default fleet, seed 42", 42, defaultFleet()),
-  scenario("every class, seed 3", 3, allClasses),
-  scenario("every class, seed 99", 99, allClasses),
+  scenario("fighters and rammers, seed 3", 3, allClasses),
+  scenario("fighters and rammers, seed 99", 99, allClasses),
   scenario("yield, seed 5", 5, defaultFleet(), [{ kind: "yield", tick: 200, player: PLAYER }]),
 ];
 
@@ -64,12 +64,12 @@ function play(setup: HexSetup, inputs: Input[]) {
 
 const T = "clearTarget,target";
 const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
-  "default fleet, seed 1": { hash: 270112147, tick: 704, winner: 0, battleStart: 90, applied: 3, kinds: T },
-  "default fleet, seed 7": { hash: 954512926, tick: 704, winner: 0, battleStart: 90, applied: 3, kinds: T },
-  "default fleet, seed 42": { hash: 311617110, tick: 728, winner: 0, battleStart: 90, applied: 3, kinds: T },
-  "every class, seed 3": { hash: 331994039, tick: 899, winner: 0, battleStart: 90, applied: 3, kinds: T },
-  "every class, seed 99": { hash: 926789210, tick: 833, winner: 1, battleStart: 90, applied: 3, kinds: T },
-  "yield, seed 5": { hash: 2370583672, tick: 201, winner: 1, battleStart: 90, applied: 2, kinds: "target,yield" },
+  "default fleet, seed 1": { hash: 1118575161, tick: 468, winner: 0, battleStart: 90, applied: 3, kinds: T },
+  "default fleet, seed 7": { hash: 1177773919, tick: 485, winner: 0, battleStart: 90, applied: 3, kinds: T },
+  "default fleet, seed 42": { hash: 4199317380, tick: 430, winner: 0, battleStart: 90, applied: 3, kinds: T },
+  "fighters and rammers, seed 3": { hash: 3994157881, tick: 406, winner: 0, battleStart: 90, applied: 3, kinds: T },
+  "fighters and rammers, seed 99": { hash: 112873244, tick: 519, winner: 0, battleStart: 90, applied: 3, kinds: T },
+  "yield, seed 5": { hash: 2541534819, tick: 201, winner: 1, battleStart: 90, applied: 3, kinds: "target,yield" },
 };
 
 describe("golden replays", () => {

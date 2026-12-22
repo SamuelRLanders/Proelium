@@ -1,21 +1,23 @@
 /**
- * The record of ship classes: everything the battle sim needs to know about each hull.
+ * The record of ship classes: everything the sim needs to know about each hull.
  * Units: distances in world units, time in seconds (the sim converts to ticks), health and
  * damage in hit points. Visual shapes live in src/render/shipModels.ts, not here.
+ * The numbers are first guesses, to be tuned in playtests.
  */
 
-export type ShipClassId = "drone" | "interceptor" | "fighter" | "heavyFighter" | "missileBoat" | "frigate";
+export type ShipClassId = "flagship" | "fighter" | "rammer";
+
+/** Classes a fleet can be built from (the flagship is unique and not built). */
+export type FleetClassId = Exclude<ShipClassId, "flagship">;
 
 export type Attack =
-  /** Flies into the target and deals damage on contact, destroying itself. */
-  | { kind: "ram"; damage: number }
-  /** Fires an instant-hit laser at targets within range. */
-  | { kind: "laser"; damage: number; range: number; cooldown: number }
   /**
-   * Launches a homing missile at the target. It flies at `speed` toward the target (or where
-   * the target died) and explodes there, damaging every enemy within `splash`.
+   * Flies into the target and hits it on contact, taking `selfDamage` itself, then bounces off
+   * and veers away for `cooldown` seconds before the next run.
    */
-  | { kind: "missile"; damage: number; range: number; cooldown: number; speed: number; splash: number };
+  | { kind: "ram"; damage: number; selfDamage: number; cooldown: number }
+  /** Fires an instant-hit laser at targets within range. */
+  | { kind: "laser"; damage: number; range: number; cooldown: number };
 
 export interface ShipClass {
   id: ShipClassId;
@@ -23,11 +25,9 @@ export interface ShipClass {
   /** One-word battlefield role, shown in the UI. */
   role: string;
   description: string;
-  /** Point cost of one group (see groupSize). */
+  /** Point cost of one ship (0 for the flagship, which isn't built). */
   cost: number;
-  /** Ships bought per purchase. Drones come in bundles of three. */
-  groupSize: number;
-  /** Hit points of each ship in the group. */
+  /** Hit points. */
   health: number;
   /** Top speed, world units per second. */
   speed: number;
@@ -39,85 +39,46 @@ export interface ShipClass {
 }
 
 export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
-  drone: {
-    id: "drone",
-    name: "Drones",
-    role: "Swarm",
-    description: "A bundle of three mini drones that ram into enemies and destroy themselves on impact.",
-    cost: 2,
-    groupSize: 3,
-    health: 5,
-    speed: 160,
-    agility: 4.5,
-    radius: 2,
-    attack: { kind: "ram", damage: 12 },
-  },
-  interceptor: {
-    id: "interceptor",
-    name: "Interceptor",
-    role: "Screen",
-    description: "Very fast and fragile, with a short-range rapid-fire laser. Shreds drone swarms.",
-    cost: 2,
-    groupSize: 1,
-    health: 10,
-    speed: 190,
-    agility: 5,
-    radius: 5,
-    attack: { kind: "laser", damage: 3, range: 90, cooldown: 0.3 },
+  flagship: {
+    id: "flagship",
+    name: "Flagship",
+    role: "Command",
+    description: "Your ship. You fly it; it fires its laser at enemies in range on its own.",
+    cost: 0,
+    health: 300,
+    speed: 120,
+    agility: 2.5,
+    radius: 15,
+    attack: { kind: "laser", damage: 6, range: 240, cooldown: 0.4 },
   },
   fighter: {
     id: "fighter",
     name: "Fighter",
     role: "Line",
-    description: "The standard ship. Fast and cheap, firing short laser bursts.",
+    description: "General combat. Fast and cheap, firing short laser bursts.",
     cost: 3,
-    groupSize: 1,
     health: 20,
     speed: 110,
     agility: 2.4,
     radius: 7,
     attack: { kind: "laser", damage: 4, range: 180, cooldown: 0.5 },
   },
-  heavyFighter: {
-    id: "heavyFighter",
-    name: "Heavy Fighter",
-    role: "Heavy",
-    description: "A beefier fighter. Slower, tougher, with a stronger laser and longer reach.",
-    cost: 5,
-    groupSize: 1,
+  rammer: {
+    id: "rammer",
+    name: "Rammer",
+    role: "Ram",
+    description: "A heavy prow that slams into enemies, bounces off, circles back and hits again.",
+    cost: 4,
     health: 45,
-    speed: 80,
-    agility: 1.8,
-    radius: 10,
-    attack: { kind: "laser", damage: 7, range: 220, cooldown: 0.6 },
-  },
-  missileBoat: {
-    id: "missileBoat",
-    name: "Missile Boat",
-    role: "Artillery",
-    description: "Fires homing missiles that explode on impact, hurting everything nearby. Punishes tight clusters.",
-    cost: 6,
-    groupSize: 1,
-    health: 30,
-    speed: 62,
-    agility: 1.6,
-    radius: 8,
-    attack: { kind: "missile", damage: 10, range: 260, cooldown: 2, speed: 220, splash: 22 },
-  },
-  frigate: {
-    id: "frigate",
-    name: "Frigate",
-    role: "Capital",
-    description: "Slow and heavily armored. Its long-range heavy laser outranges every other ship.",
-    cost: 8,
-    groupSize: 1,
-    health: 110,
-    speed: 36,
-    agility: 1,
-    radius: 12,
-    attack: { kind: "laser", damage: 15, range: 300, cooldown: 1.5 },
+    speed: 140,
+    agility: 3.2,
+    radius: 9,
+    attack: { kind: "ram", damage: 16, selfDamage: 5, cooldown: 1 },
   },
 };
 
-/** Display and iteration order (also the battle hotkeys 1-6). */
-export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["drone", "interceptor", "fighter", "heavyFighter", "missileBoat", "frigate"];
+/** Every class, in sim index order. */
+export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer"];
+
+/** Buildable classes, in display order. */
+export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer"];

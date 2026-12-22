@@ -1,7 +1,7 @@
 import { footprintCells, type Building, type BuildingType } from "../../base/baseLayout";
 import { modelBounds, SHIP_MODELS } from "../../render/shipModels";
 import type { Fleet } from "../../sim/fleet";
-import { SHIP_CLASSES, type ShipClassId } from "../../sim/shipClasses";
+import { SHIP_CLASSES, type FleetClassId, type ShipClassId } from "../../sim/shipClasses";
 
 /**
  * Layout of the home star system, in SVG units with the star at the origin. Purely visual:
@@ -100,9 +100,9 @@ export function buildingAnchor(b: Building): Anchor {
 /** Ships in orbit are drawn at this multiple of their battle size. */
 export const ORBIT_SHIP_SCALE = 0.85;
 
-const LANES: readonly { ring: number; r: number; classes: readonly ShipClassId[]; phase: number }[] = [
-  { ring: RING.fleetInner, r: RADIUS.fleetInner, classes: ["frigate", "missileBoat", "heavyFighter"], phase: 70 },
-  { ring: RING.fleetOuter, r: RADIUS.fleetOuter, classes: ["fighter", "interceptor", "drone"], phase: 250 },
+const LANES: readonly { ring: number; r: number; classes: readonly FleetClassId[]; phase: number }[] = [
+  { ring: RING.fleetInner, r: RADIUS.fleetInner, classes: ["rammer"], phase: 70 },
+  { ring: RING.fleetOuter, r: RADIUS.fleetOuter, classes: ["fighter"], phase: 250 },
 ];
 
 export interface OrbitShip {
@@ -112,10 +112,9 @@ export interface OrbitShip {
   r: number;
 }
 
-/** "20 Fighters", "1 Frigate", "30 Drones" (a purchase of drones is a bundle of three). */
-export function shipCountLabel(id: ShipClassId, purchases: number): string {
-  const { name, groupSize } = SHIP_CLASSES[id];
-  const n = purchases * groupSize;
+/** "20 Fighters", "1 Rammer". */
+export function shipCountLabel(id: ShipClassId, n: number): string {
+  const { name } = SHIP_CLASSES[id];
   return `${n} ${n === 1 || name.endsWith("s") ? name : `${name}s`}`;
 }
 

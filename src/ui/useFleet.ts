@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { defaultFleet, emptyFleet, parseFleet, setShipCount, type Fleet } from "../sim/fleet";
-import type { ShipClassId } from "../sim/shipClasses";
+import type { FleetClassId } from "../sim/shipClasses";
 
-const STORAGE_KEY = "proelium.fleet.v1";
+/** v2: the Milestone 1 roster (fighters and rammers); older saves are left behind. */
+const STORAGE_KEY = "proelium.fleet.v2";
 
 function load(): Fleet {
   try {
@@ -26,8 +27,8 @@ export function useFleet() {
     }
   }, [fleet]);
 
-  const setCount = useCallback((id: ShipClassId, count: number) => setFleet((f) => setShipCount(f, id, count)), []);
-  const adjust = useCallback((id: ShipClassId, delta: number) => setFleet((f) => setShipCount(f, id, f[id] + delta)), []);
+  const setCount = useCallback((id: FleetClassId, count: number) => setFleet((f) => setShipCount(f, id, count)), []);
+  const adjust = useCallback((id: FleetClassId, delta: number) => setFleet((f) => setShipCount(f, id, f[id] + delta)), []);
   const clear = useCallback(() => setFleet(emptyFleet()), []);
 
   return { fleet, setCount, adjust, clear };

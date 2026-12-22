@@ -371,9 +371,9 @@ The roster has battle ships and functional ships. Both lists are still in progre
 
 | Ship | Role | Speed |
 | --- | --- | --- |
-| Flagship | The player's ship: camera, special weapons, targeting, ship programming terminal and research. Needs no charge. Recovers after a loss where the player chooses. Idea: a fear factor that grows with prestige. | Player-controlled |
-| Rammer | Close-range ramming attacks. | To be decided |
-| Fighter | General combat. | To be decided |
+| Flagship | The player's ship: camera, special weapons, targeting, ship programming terminal and research. Needs no charge. Recovers after a loss where the player chooses. Idea: a fear factor that grows with prestige. For now its only weapon is a laser it fires on its own at enemies in range; the special weapon will be designed later. | Player-controlled |
+| Rammer | Close-range ramming attacks. It survives each hit (taking a little damage itself), bounces off, veers away and comes back for another run after a short cooldown. | Fast |
+| Fighter | General combat: short laser bursts. | Fast |
 | Camouflage | Stealth. | To be decided |
 | Suicide bomber | Massive explosions that devastate tightly packed fleets. | To be decided |
 | Stationary cannon | Defensive weaponry. | Very slow |
@@ -526,6 +526,14 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Cut-off stores | Resources in a cut-off hex can't be spent elsewhere. | Open question. | Consistent with cut-off fleets losing communication. |
 | Ordering moves | Ordered and paid up front from the flagship interface; the selected ships head for the facing edge, and the flagship goes only if selected. No refunds. | Open question (pay per ship at the edge, or up front). | Most control happens at the flagship. |
 | New ships | Appear wherever there is enough room near the flagship. | Open question. | Building happens where the player is. |
+
+### Milestone 1 prototype (2026-12-21)
+
+| Topic | Decision | Replaced | Why |
+| --- | --- | --- | --- |
+| Rammer | Survives its hits: takes some damage, bounces off, veers away and returns after a cooldown. | One-shot rammers (like the old drones), considered. | Keeps it distinct from the suicide bomber, which is the one-shot ship. |
+| Flagship weapon | For now the flagship fires a laser on its own at enemies in range, like other ships. | One special weapon. | The special weapon will change as the game develops; a plain laser lets the flagship take part now. |
+| Bot flagships | Bot fleets have no flagship for now. | Undefined. | Bot flagships matter once information exists (destroying one is how it's gained). |
 
 ## Open questions and benched ideas
 

@@ -42,10 +42,8 @@ export interface Frame {
   shots: Int32Array;
   /** Ships destroyed since the previous frame. */
   deaths: Int32Array;
-  /** Missiles in flight: x, y, velocity x, velocity y (world units per tick), team. */
-  missiles: Float32Array;
-  /** Missile detonations since the previous frame: x, y, radius, team. */
-  blasts: Float32Array;
+  /** Ram hits since the previous frame: x, y where the hulls met. */
+  rams: Float32Array;
   aliveCount: [number, number];
   /** Highest request seq (target, yield) the worker has passed on to the sim. */
   lastSeq: number;

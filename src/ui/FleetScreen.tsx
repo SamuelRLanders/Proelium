@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { fleetCost, fleetShipCount, maxCount, POINT_CAP, type Fleet } from "../sim/fleet";
-import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClass, type ShipClassId } from "../sim/shipClasses";
+import { FLEET_CLASS_IDS, SHIP_CLASSES, type FleetClassId, type ShipClass } from "../sim/shipClasses";
 import { ShipGlyph } from "./ShipGlyph";
 import { useHoldRepeat } from "./useHoldRepeat";
 
 type Props = {
   fleet: Fleet;
-  onSetCount: (id: ShipClassId, count: number) => void;
-  onAdjust: (id: ShipClassId, delta: number) => void;
+  onSetCount: (id: FleetClassId, count: number) => void;
+  onAdjust: (id: FleetClassId, delta: number) => void;
   onClear: () => void;
   onBack: () => void;
 };
@@ -32,7 +32,7 @@ export function FleetScreen({ fleet, onSetCount, onAdjust, onClear, onBack }: Pr
         </aside>
 
         <ul className="ship-list">
-          {SHIP_CLASS_IDS.map((id) => (
+          {FLEET_CLASS_IDS.map((id) => (
             <ShipRow
               key={id}
               ship={SHIP_CLASSES[id]}
@@ -74,7 +74,7 @@ function PointsMeter({ used, cap, ships }: { used: number; cap: number; ships: n
 
 /** Every ship in the fleet at true relative size, biggest first. */
 function FleetPreview({ fleet }: { fleet: Fleet }) {
-  const order = [...SHIP_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
+  const order = [...FLEET_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
   const glyphs = order.flatMap((id) =>
     Array.from({ length: fleet[id] }, (_, i) => <ShipGlyph key={`${id}-${i}`} classId={id} scale={1.4} className="preview-ship" />),
   );
@@ -113,13 +113,12 @@ function ShipRow({ ship, count, max, onSetCount, onAdjust }: RowProps) {
         </div>
         <p className="ship-desc">{ship.description}</p>
         <dl className="ship-stats">
-          <Stat label="Health" value={ship.groupSize > 1 ? `${ship.health} ×${ship.groupSize}` : ship.health} />
+          <Stat label="Health" value={ship.health} />
           <Stat label="Speed" value={ship.speed} />
-          <Stat label="Attack" value={a.kind === "ram" ? "Ram" : a.kind === "laser" ? "Laser" : "Missile"} />
+          <Stat label="Attack" value={a.kind === "ram" ? "Ram" : "Laser"} />
           <Stat label="Damage" value={a.damage} />
           <Stat label="Range" value={a.kind === "ram" ? "Contact" : a.range} />
-          {a.kind !== "ram" && <Stat label="Fire rate" value={`${+(1 / a.cooldown).toFixed(1)}/s`} />}
-          {a.kind === "missile" && <Stat label="Splash" value={a.splash} />}
+          <Stat label={a.kind === "ram" ? "Ram rate" : "Fire rate"} value={`${+(1 / a.cooldown).toFixed(1)}/s`} />
         </dl>
       </div>
 
@@ -133,10 +132,7 @@ function ShipRow({ ship, count, max, onSetCount, onAdjust }: RowProps) {
             +
           </button>
         </div>
-        <span className="ship-subtotal">
-          {ship.groupSize > 1 ? `${count * ship.groupSize} drones · ` : ""}
-          {count * ship.cost} pts
-        </span>
+        <span className="ship-subtotal">{count * ship.cost} pts</span>
       </div>
     </li>
   );

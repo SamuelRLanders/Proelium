@@ -370,7 +370,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         onPointerMove={onMinimapPointer}
       />
 
-      {approaching && fleetEmpty && <p className="battle-hint">// your fleet is empty. add ships at the construction facility.</p>}
+      {approaching && fleetEmpty && <p className="battle-hint">// your fleet is empty: your flagship fights alone. add ships at the construction facility.</p>}
 
       {confirmYield && (
         <TerminalDialog

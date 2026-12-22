@@ -35,8 +35,8 @@ interface Blip {
   r: number;
   color: number;
   born: number;
-  /** Missile blasts: a wide, thin ring with no white flash. */
-  blast?: boolean;
+  /** Ram hits: a small, quick ring with no white flash. */
+  impact?: boolean;
 }
 
 /** A layer of stars repeated across the sky. `depth` 1 is fixed to the map; lower drifts slower (parallax). */
@@ -165,15 +165,8 @@ export class BattleRenderer {
         born: now,
       });
     }
-    for (let k = 0; k < frame.blasts.length; k += 4) {
-      this.blips.push({
-        x: frame.blasts[k]!,
-        y: frame.blasts[k + 1]!,
-        r: frame.blasts[k + 2]!,
-        color: TEAM_COLORS[frame.blasts[k + 3] as 0 | 1],
-        born: now,
-        blast: true,
-      });
+    for (let k = 0; k < frame.rams.length; k += 2) {
+      this.blips.push({ x: frame.rams[k]!, y: frame.rams[k + 1]!, r: 6, color: 0xffffff, born: now, impact: true });
     }
   }
 
@@ -403,21 +396,12 @@ export class BattleRenderer {
         .lineTo(this.interp[b.to * 2]!, this.interp[b.to * 2 + 1]!)
         .stroke({ width: lw * b.width, color: TEAM_COLORS[f.team[b.from] as 0 | 1], alpha: 0.85 * a });
     }
-    // Missiles: a dot with a short tail, extrapolated along their velocity between frames.
-    for (let m = 0; m < f.missiles.length; m += 5) {
-      const vx = f.missiles[m + 2]!, vy = f.missiles[m + 3]!; // per tick, so t (in ticks) extrapolates
-      const x = f.missiles[m]! + vx * t, y = f.missiles[m + 1]! + vy * t;
-      const color = TEAM_COLORS[f.missiles[m + 4] as 0 | 1];
-      g.moveTo(x - vx * 2.2 * shipScale, y - vy * 2.2 * shipScale).lineTo(x, y).stroke({ width: lw * 1.2, color, alpha: 0.55 });
-      g.circle(x, y, 1.6 * shipScale).fill({ color });
-    }
-
     this.blips = this.blips.filter((b) => now - b.born < BLIP_LIFE_MS);
     for (const b of this.blips) {
       const k = (now - b.born) / BLIP_LIFE_MS;
       const fade = 1 - k;
-      if (b.blast) {
-        g.circle(b.x, b.y, b.r * (0.4 + k * 0.6)).fill({ color: b.color, alpha: fade * 0.18 }).stroke({ width: lw, color: b.color, alpha: fade * 0.8 });
+      if (b.impact) {
+        g.circle(b.x, b.y, b.r * shipScale * (0.5 + k)).stroke({ width: lw, color: b.color, alpha: fade * 0.8 });
         continue;
       }
       const r = b.r * shipScale;

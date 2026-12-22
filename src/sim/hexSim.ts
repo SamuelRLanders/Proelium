@@ -1,18 +1,18 @@
 import { randomFleet } from "./ai";
 import { confinePoint, EDGE_NORMALS, edgeEntry, inArena, makeArena, spiral, type Arena } from "./arena";
-import { MAX_MISSILES, MAX_SHIPS, TICK_RATE } from "./constants";
-import { emptyFleet, fleetCost, parseFleet, type Fleet } from "./fleet";
+import { MAX_SHIPS, TICK_RATE } from "./constants";
+import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
 import { ShipRegistry } from "./registry";
 import { Rng } from "./rng";
-import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
+import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
 
 /**
  * The simulation of one hex: an independent arena (a hexagon, see arena.ts) with its own ships,
  * spatial grid and local coordinates. Hexes never interact directly; the world sim (world.ts)
  * owns them and steps each one on the shared global tick.
  *
- * The prototype battle: the player's fleet starts in formation around the centre ("approach"),
+ * The prototype battle: the player's flagship and fleet start in formation around the centre ("approach"),
  * the bot fleet flies in through one edge after a few seconds ("battle"), and the battle ends
  * when one side has no ships left ("over").
  *
@@ -39,15 +39,15 @@ export interface HexSetup {
   radius: number;
   /** Global tick the hex starts at, so a hex created mid-game runs on the shared clock. Default 0. */
   startTick?: number;
-  /** The human player's fleet, which starts in formation around the centre. */
+  /** The human player's fleet, which starts in formation around their flagship at the centre. */
   playerFleet: Fleet;
   /** The bot fleet. Default: random, from the seed, costing as much as the player's fleet. */
   enemyFleet?: Fleet;
   /** Ticks until the bot fleet flies in. Default ENEMY_ARRIVAL_TICKS. */
   enemyArrivalTicks?: number;
   /**
-   * Tests: place exactly these ships instead. Then there's no formation and no bot arrival, and
-   * the battle starts at once.
+   * Tests: place exactly these ships instead. Then there's no formation, no flagship unless one
+   * is listed, and no bot arrival, and the battle starts at once.
    */
   ships?: ShipPlacement[];
 }
@@ -84,7 +84,7 @@ export interface YieldInput {
 
 export type Input = TargetInput | ClearTargetInput | YieldInput;
 
-const RAM = 0, LASER = 1, MISSILE = 2;
+const RAM = 0, LASER = 1;
 
 /** Per-class constants converted to per-tick units. */
 interface ClassStats {
@@ -92,14 +92,14 @@ interface ClassStats {
   health: number;
   speed: number;
   steer: number;
-  attack: typeof RAM | typeof LASER | typeof MISSILE;
+  attack: typeof RAM | typeof LASER;
   damage: number;
-  missileSpeed: number;
-  splash: number;
+  /** Rams only: damage the rammer takes per hit. */
+  selfDamage: number;
   range: number;
   rangeSq: number;
+  /** Ticks between shots, or between rams. */
   cooldown: number;
-  groupSize: number;
 }
 
 const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
@@ -111,14 +111,12 @@ const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
     health: c.health,
     speed: c.speed / TICK_RATE,
     steer: Math.min(1, c.agility / TICK_RATE),
-    attack: a.kind === "ram" ? RAM : a.kind === "laser" ? LASER : MISSILE,
+    attack: a.kind === "ram" ? RAM : LASER,
     damage: a.damage,
-    missileSpeed: a.kind === "missile" ? a.speed / TICK_RATE : 0,
-    splash: a.kind === "missile" ? a.splash : 0,
+    selfDamage: a.kind === "ram" ? a.selfDamage : 0,
     range,
     rangeSq: range * range,
-    cooldown: a.kind === "ram" ? 0 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
-    groupSize: c.groupSize,
+    cooldown: Math.max(1, Math.round(a.cooldown * TICK_RATE)),
   };
 });
 
@@ -126,12 +124,9 @@ export const CLASS_INDEX: Readonly<Record<ShipClassId, number>> = Object.fromEnt
   SHIP_CLASS_IDS.map((id, i) => [id, i]),
 ) as Record<ShipClassId, number>;
 
-/** Offsets of the three drones in a bundle when placed (matches the drone icon in shipModels.ts). */
-const DRONE_OFFSETS = [0, -4.5, -4, 2.5, 4, 2.5];
-
 /** Ticks between nearest-enemy searches (staggered per ship). */
 const RETARGET_TICKS = 10;
-/** How far every ship can see enemies, world units (twice a frigate's laser range). */
+/** How far every ship can see enemies, world units. */
 export const DETECTION_RANGE = 600;
 const DETECTION_RANGE_SQ = DETECTION_RANGE * DETECTION_RANGE;
 /**
@@ -145,6 +140,8 @@ const ORBIT_BAND = 140;
 const ORBIT_SPEED = 0.7;
 const SEPARATION_GAP = 6;
 const GRID_CELL = 48;
+/** Rammers aim at where their target will be in up to this many ticks. */
+const RAM_LEAD_TICKS = 30;
 /** Ticks from the start until the bot fleet flies in. */
 export const ENEMY_ARRIVAL_TICKS = 3 * TICK_RATE;
 /** Distance between neighbouring cells of the starting formation and the bot fleet's entry rows. */
@@ -171,6 +168,8 @@ export class HexSim {
   yielded = -1;
   /** Tick the battle phase began (-1 until then). */
   battleStartTick = -1;
+  /** Each side's flagship slot, or -1 (none, or destroyed). */
+  readonly flagship: [number, number] = [-1, -1];
 
   /** Ships currently alive on the board, per player. */
   readonly aliveCount: [number, number] = [0, 0];
@@ -200,30 +199,12 @@ export class HexSim {
   readonly targetY: [number, number] = [0, 0];
 
   /**
-   * Missiles in flight, stored compactly (a detonated missile is replaced by the last one).
-   * Position, velocity, aim point, target ship (or -1), owner team, damage, splash radius, ticks left.
-   */
-  missileCount = 0;
-  readonly mx = new Float64Array(MAX_MISSILES);
-  readonly my = new Float64Array(MAX_MISSILES);
-  readonly mvx = new Float64Array(MAX_MISSILES);
-  readonly mvy = new Float64Array(MAX_MISSILES);
-  readonly maimX = new Float64Array(MAX_MISSILES);
-  readonly maimY = new Float64Array(MAX_MISSILES);
-  readonly mtarget = new Int32Array(MAX_MISSILES);
-  readonly mteam = new Uint8Array(MAX_MISSILES);
-  readonly mdamage = new Float64Array(MAX_MISSILES);
-  readonly msplash = new Float64Array(MAX_MISSILES);
-  readonly mspeed = new Float64Array(MAX_MISSILES);
-  readonly mlife = new Int32Array(MAX_MISSILES);
-
-  /**
-   * Events from the last step: laser [shooter, target] pairs, destroyed ship indices, and
-   * missile detonations as [x, y, radius, team] quads.
+   * Events from the last step: laser [shooter, target] pairs, destroyed ship indices, and ram
+   * hits as [x, y] pairs (where the two hulls met).
    */
   readonly shots: number[] = [];
   readonly deaths: number[] = [];
-  readonly blasts: number[] = [];
+  readonly rams: number[] = [];
 
   /** Every input applied so far, in order. Setup + this list is a full replay. */
   readonly inputLog: Input[] = [];
@@ -253,7 +234,7 @@ export class HexSim {
     this.enemyFleet = setup.enemyFleet ? parseFleet(setup.enemyFleet) : null;
 
     if (setup.ships) {
-      for (const p of setup.ships) this.spawnGroup(p.team, CLASS_INDEX[p.classId], p.x, p.y);
+      for (const p of setup.ships) this.spawnShip(p.team, CLASS_INDEX[p.classId], p.x, p.y);
       this.enemyArrivalTick = -1;
       this.phase = "battle";
       this.battleStartTick = this.tick;
@@ -274,7 +255,7 @@ export class HexSim {
   step(): void {
     this.shots.length = 0;
     this.deaths.length = 0;
-    this.blasts.length = 0;
+    this.rams.length = 0;
     // Keep counting after the battle ends: every hex stays on the shared global tick.
     if (this.phase === "over") {
       this.tick++;
@@ -299,7 +280,6 @@ export class HexSim {
 
     this.grid.build(this.x, this.y, this.alive, this.count);
     for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
-    this.updateMissiles();
     if (this.phase === "battle") this.checkEnd();
 
     this.tick++;
@@ -335,50 +315,44 @@ export class HexSim {
   }
 
   /**
-   * The player's fleet in a hexagonal formation around the centre, largest hulls innermost
-   * (one lattice cell per group).
+   * The player's flagship at the centre and their fleet in a hexagonal formation around it,
+   * largest hulls innermost.
    */
   private placeFormation(fleet: Fleet): void {
-    const order = [...SHIP_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
-    const groups: number[] = [];
-    for (const id of order) for (let k = 0; k < fleet[id]; k++) groups.push(CLASS_INDEX[id]);
-    const cells = spiral(groups.length, FORMATION_SPACING);
-    groups.forEach((c, k) => this.spawnGroup(PLAYER, c, this.arena.cx + cells[k * 2]!, this.arena.cy + cells[k * 2 + 1]!));
+    const order = [...FLEET_CLASS_IDS].sort((p, q) => SHIP_CLASSES[q].radius - SHIP_CLASSES[p].radius);
+    const classes: number[] = [CLASS_INDEX.flagship];
+    for (const id of order) for (let k = 0; k < fleet[id]; k++) classes.push(CLASS_INDEX[id]);
+    const cells = spiral(classes.length, FORMATION_SPACING);
+    classes.forEach((c, k) => this.spawnShip(PLAYER, c, this.arena.cx + cells[k * 2]!, this.arena.cy + cells[k * 2 + 1]!));
   }
 
   /** The bot fleet flies in through an edge picked by the seed, in rows just inside it. */
   private enemyArrives(): void {
     const fleet = this.enemyFleet ?? randomFleet(this.rng, Math.max(MIN_ENEMY_POINTS, this.playerFleetCost()));
-    const groups: number[] = [];
-    for (const id of SHIP_CLASS_IDS) for (let k = 0; k < fleet[id]; k++) groups.push(CLASS_INDEX[id]);
+    const classes: number[] = [];
+    for (const id of FLEET_CLASS_IDS) for (let k = 0; k < fleet[id]; k++) classes.push(CLASS_INDEX[id]);
     // Shuffle, so the classes mix along the rows.
-    for (let k = groups.length - 1; k > 0; k--) {
+    for (let k = classes.length - 1; k > 0; k--) {
       const j = this.rng.int(k + 1);
-      [groups[k], groups[j]] = [groups[j]!, groups[k]!];
+      [classes[k], classes[j]] = [classes[j]!, classes[k]!];
     }
     const edge = this.rng.int(6);
-    const spots = edgeEntry(this.rng, this.arena, edge, groups.length, FORMATION_SPACING);
-    groups.forEach((c, k) => this.spawnGroup(ENEMY, c, spots[k * 2]!, spots[k * 2 + 1]!));
+    const spots = edgeEntry(this.rng, this.arena, edge, classes.length, FORMATION_SPACING);
+    classes.forEach((c, k) => this.spawnShip(ENEMY, c, spots[k * 2]!, spots[k * 2 + 1]!));
   }
 
-  /** What the player's ships on the board cost, counting each drone bundle once. */
+  /** What the player's ships cost (the flagship is free). */
   private playerFleetCost(): number {
-    const fleet = emptyFleet();
-    for (let i = 0; i < this.count; i++) {
-      if (this.team[i] === PLAYER) fleet[SHIP_CLASS_IDS[this.cls[i]!]!] += 1 / CLASS_STATS[this.cls[i]!]!.groupSize;
-    }
-    return Math.round(fleetCost(fleet));
+    let cost = 0;
+    for (let i = 0; i < this.count; i++) if (this.team[i] === PLAYER) cost += SHIP_CLASSES[SHIP_CLASS_IDS[this.cls[i]!]!].cost;
+    return cost;
   }
 
-  /** Adds one group of class c at (px, py): one ship, or three drones around the point. */
-  private spawnGroup(team: number, c: number, px: number, py: number): void {
-    const s = CLASS_STATS[c]!;
-    if (this.count + s.groupSize > MAX_SHIPS) return;
-    for (let k = 0; k < s.groupSize; k++) {
-      const ox = s.groupSize > 1 ? DRONE_OFFSETS[k * 2]! : 0;
-      const oy = s.groupSize > 1 ? DRONE_OFFSETS[k * 2 + 1]! : 0;
-      this.addShip(team, c, px + ox, py + oy);
-    }
+  /** Adds a ship of class c at (px, py). A flagship becomes its side's flagship. */
+  private spawnShip(team: number, c: number, px: number, py: number): void {
+    if (this.count >= MAX_SHIPS) return;
+    if (c === CLASS_INDEX.flagship) this.flagship[team as 0 | 1] = this.count;
+    this.addShip(team, c, px, py);
   }
 
   private readonly pointBuf = [0, 0];
@@ -402,7 +376,7 @@ export class HexSim {
     this.hy[i] = d > 1e-6 ? dy / d : 0;
     const s = CLASS_STATS[c]!;
     this.hp[i] = s.health;
-    this.cooldown[i] = s.cooldown > 0 ? i % s.cooldown : 0; // stagger first shots
+    this.cooldown[i] = s.attack === LASER ? i % s.cooldown : 0; // stagger first shots
     this.target[i] = -1;
     this.retarget[i] = 0;
     this.team[i] = team;
@@ -442,13 +416,30 @@ export class HexSim {
       const uy = d > 1e-9 ? dy / d : 0;
 
       if (s.attack === RAM) {
-        if (d <= s.radius + CLASS_STATS[this.cls[t]!]!.radius + 1) {
+        // Contact: the hulls touch, give or take one tick of travel.
+        if (this.cooldown[i] === 0 && d <= s.radius + CLASS_STATS[this.cls[t]!]!.radius + s.speed) {
+          // Hit: both hulls take damage, and the rammer bounces off.
+          this.rams.push(x[i]! + ux * s.radius, y[i]! + uy * s.radius);
           this.damage(t, s.damage);
-          this.kill(i);
-          return;
+          this.damage(i, s.selfDamage);
+          if (!this.alive[i]) return;
+          this.cooldown[i] = s.cooldown;
+          this.vx[i] = -ux * s.speed * 0.5;
+          this.vy[i] = -uy * s.speed * 0.5;
         }
-        dvx = ux * s.speed;
-        dvy = uy * s.speed;
+        if (this.cooldown[i]! > 0) {
+          // Veer off to one side to come round for another run.
+          const side = i & 1 ? 1 : -1;
+          dvx = (-ux * 0.4 - uy * side * 0.9) * s.speed;
+          dvy = (-uy * 0.4 + ux * side * 0.9) * s.speed;
+        } else {
+          // Charge at where the target will be, not where it is, or a circling target is never caught.
+          const lead = Math.min(d / s.speed, RAM_LEAD_TICKS);
+          const ax = dx + this.vx[t]! * lead, ay = dy + this.vy[t]! * lead;
+          const al = Math.sqrt(ax * ax + ay * ay);
+          dvx = al > 1e-9 ? (ax / al) * s.speed : ux * s.speed;
+          dvy = al > 1e-9 ? (ay / al) * s.speed : uy * s.speed;
+        }
       } else {
         if (d > s.range * 0.85) {
           dvx = ux * s.speed;
@@ -462,12 +453,8 @@ export class HexSim {
         }
         if (this.cooldown[i] === 0 && d * d <= s.rangeSq) {
           this.cooldown[i] = s.cooldown;
-          if (s.attack === LASER) {
-            this.shots.push(i, t);
-            this.damage(t, s.damage);
-          } else {
-            this.launchMissile(i, t, s, ux, uy);
-          }
+          this.shots.push(i, t);
+          this.damage(t, s.damage);
         }
       }
     } else {
@@ -563,97 +550,6 @@ export class HexSim {
     }
   }
 
-  private launchMissile(i: number, t: number, s: ClassStats, ux: number, uy: number): void {
-    if (this.missileCount >= MAX_MISSILES) return;
-    const m = this.missileCount++;
-    this.mx[m] = this.x[i]!;
-    this.my[m] = this.y[i]!;
-    this.mvx[m] = ux * s.missileSpeed;
-    this.mvy[m] = uy * s.missileSpeed;
-    this.maimX[m] = this.x[t]!;
-    this.maimY[m] = this.y[t]!;
-    this.mtarget[m] = t;
-    this.mteam[m] = this.team[i]!;
-    this.mdamage[m] = s.damage;
-    this.msplash[m] = s.splash;
-    this.mspeed[m] = s.missileSpeed;
-    this.mlife[m] = Math.ceil((s.range * 2) / s.missileSpeed);
-  }
-
-  /** Homes each missile on its target (or the spot it died) and detonates on arrival. */
-  private updateMissiles(): void {
-    let m = 0;
-    while (m < this.missileCount) {
-      const t = this.mtarget[m]!;
-      if (t >= 0 && this.alive[t]) {
-        this.maimX[m] = this.x[t]!;
-        this.maimY[m] = this.y[t]!;
-      } else {
-        this.mtarget[m] = -1;
-      }
-      const dx = this.maimX[m]! - this.mx[m]!;
-      const dy = this.maimY[m]! - this.my[m]!;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      const speed = this.mspeed[m]!;
-      const hitDist = speed + (t >= 0 ? CLASS_STATS[this.cls[t]!]!.radius : 0);
-      if (d <= hitDist || --this.mlife[m]! <= 0) {
-        if (d <= hitDist) this.detonate(this.maimX[m]!, this.maimY[m]!, m);
-        this.removeMissile(m);
-        continue; // slot m now holds the former last missile
-      }
-      // Turn smoothly toward the aim point.
-      let vx = this.mvx[m]! + ((dx / d) * speed - this.mvx[m]!) * 0.35;
-      let vy = this.mvy[m]! + ((dy / d) * speed - this.mvy[m]!) * 0.35;
-      const v = Math.sqrt(vx * vx + vy * vy);
-      if (v > 1e-9) {
-        vx = (vx / v) * speed;
-        vy = (vy / v) * speed;
-      }
-      this.mvx[m] = vx;
-      this.mvy[m] = vy;
-      this.mx[m]! += vx;
-      this.my[m]! += vy;
-      m++;
-    }
-  }
-
-  private detonate(px: number, py: number, m: number): void {
-    const r = this.msplash[m]!;
-    const team = this.mteam[m]!;
-    this.blasts.push(px, py, r, team);
-    const g = this.grid;
-    const x0 = g.cellX(px - r), x1 = g.cellX(px + r), y0 = g.cellY(py - r), y1 = g.cellY(py + r);
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gx = x0; gx <= x1; gx++) {
-        const cell = gy * g.cols + gx;
-        for (let k = g.cellStart[cell]!; k < g.cellStart[cell + 1]!; k++) {
-          const j = g.items[k]!;
-          if (!this.alive[j] || this.team[j] === team) continue;
-          const dx = this.x[j]! - px, dy = this.y[j]! - py;
-          const reach = r + CLASS_STATS[this.cls[j]!]!.radius;
-          if (dx * dx + dy * dy <= reach * reach) this.damage(j, this.mdamage[m]!);
-        }
-      }
-    }
-  }
-
-  private removeMissile(m: number): void {
-    const last = --this.missileCount;
-    if (m === last) return;
-    this.mx[m] = this.mx[last]!;
-    this.my[m] = this.my[last]!;
-    this.mvx[m] = this.mvx[last]!;
-    this.mvy[m] = this.mvy[last]!;
-    this.maimX[m] = this.maimX[last]!;
-    this.maimY[m] = this.maimY[last]!;
-    this.mtarget[m] = this.mtarget[last]!;
-    this.mteam[m] = this.mteam[last]!;
-    this.mdamage[m] = this.mdamage[last]!;
-    this.msplash[m] = this.msplash[last]!;
-    this.mspeed[m] = this.mspeed[last]!;
-    this.mlife[m] = this.mlife[last]!;
-  }
-
   /**
    * Nearest living enemy that ship i can see (within DETECTION_RANGE), or -1. Searches grid
    * rings outward and stops as soon as no unsearched cell could hold anything closer.
@@ -715,6 +611,8 @@ export class HexSim {
     this.aliveCount[this.team[i] as 0 | 1]--;
     this.deaths.push(i);
     this.registry.release(this.gid[i]!);
+    const team = this.team[i] as 0 | 1;
+    if (this.flagship[team] === i) this.flagship[team] = -1;
   }
 
   private checkEnd(): void {
@@ -739,11 +637,6 @@ export function stateHash(b: HexSim): number {
   mix(b.x);
   mix(b.y);
   mix(b.hp);
-  h = Math.imul(h ^ b.missileCount, 0x01000193);
-  for (let m = 0; m < b.missileCount; m++) {
-    const w = new Uint32Array(new Float64Array([b.mx[m]!, b.my[m]!]).buffer);
-    for (const v of w) h = Math.imul(h ^ v, 0x01000193);
-  }
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]!, 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasTarget[p] ? 1 : 0), 0x01000193);

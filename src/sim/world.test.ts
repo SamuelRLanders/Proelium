@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { defaultFleet, emptyFleet } from "./fleet";
-import { PLAYER, stateHash, type HexSetup } from "./hexSim";
+import { ENEMY, PLAYER, stateHash, type HexSetup } from "./hexSim";
 import { World, type HexInput, type WorldSetup } from "./world";
 
 const A = { q: 0, r: 0 };
 const B = { q: 1, r: -1 };
 
 const hexSetup = (seed: number, playerFleet = defaultFleet()): HexSetup => ({ seed, radius: 1500, playerFleet });
-const twoHexes = (bFleet = defaultFleet()): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2, bFleet) }] });
+const twoHexes = (): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2) }] });
 
 /** A target point for hex `to`. */
 const target = (to: { q: number; r: number }, tick: number, x: number, y: number): HexInput => ({ to, kind: "target", tick, player: PLAYER, x, y });
@@ -37,10 +37,12 @@ describe("World", () => {
   });
 
   it("keeps every hex on the global tick, even after its battle ends", () => {
-    const w = run(twoHexes(emptyFleet()), [], 200);
+    // In B only an enemy ship is left: that battle is over at once.
+    const over: HexSetup = { seed: 3, radius: 500, playerFleet: emptyFleet(), ships: [{ team: ENEMY, classId: "fighter", x: 400, y: 500 }] };
+    const w = run({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: over }] }, [], 200);
     expect(w.tick).toBe(200);
     for (const h of w.hexes) expect(h.tick).toBe(200);
-    expect(w.hexes[1]!.phase).toBe("over"); // nothing to defend B with
+    expect(w.hexes[1]!.phase).toBe("over");
   });
 
   it("gives ships in different hexes different global ids", () => {
