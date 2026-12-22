@@ -6,23 +6,23 @@ import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
 import { MapView } from "./MapView";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
-import { fleetCost, type Fleet } from "../sim/fleet";
+import type { Fleet } from "../sim/fleet";
 import { BattleClient } from "../worker/battleClient";
 import type { Frame } from "../worker/protocol";
 
 type Props = {
+  /** The player's starting fleet, read once when the game starts. */
   fleet: Fleet;
-  onHome: () => void;
 };
 
 /** Playback speeds offered by the slider, as multiples of real time. */
 const SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
 const DEFAULT_SPEED = SPEEDS.indexOf(1);
 
-/** A new game on the hex map, flying the flagship. The playback speed is kept across games. */
-export function BattleScreen({ fleet, onHome }: Props) {
+/** A new game on the hex map, flying the flagship. */
+export function BattleScreen({ fleet }: Props) {
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
-  return <BattleView fleet={fleet} onHome={onHome} speed={speed} onSpeed={setSpeed} />;
+  return <BattleView fleet={fleet} speed={speed} onSpeed={setSpeed} />;
 }
 
 /** Low-frequency HUD state. React only re-renders when this changes, never per sim frame. */
@@ -138,7 +138,7 @@ function local(e: PointerEvent<HTMLElement> | WheelEvent, el: HTMLElement): Poin
 
 type ViewProps = Props & { speed: number; onSpeed: (speed: number) => void };
 
-function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
+function BattleView({ fleet, speed, onSpeed }: ViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<BattleRenderer | null>(null);
@@ -284,7 +284,7 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
       rendererRef.current = null;
       clientRef.current = null;
     };
-    // The fleet is read once at battle start; later edits apply to the next battle.
+    // The fleet is read once, when the game starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -461,7 +461,6 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
     };
   }, [togglePause, toggleMap]);
 
-  const fleetEmpty = fleetCost(fleet) === 0;
   const recover = (at: HexCoord) => clientRef.current?.recover(at);
   const move = (from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]) => clientRef.current?.move(from, dest, ships);
   const recall = (from: HexCoord) => clientRef.current?.recall(from);
@@ -477,10 +476,6 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
         onPointerCancel={onPointerEnd}
         onContextMenu={(e) => e.preventDefault()}
       />
-
-      <button type="button" className="battle-exit" onClick={onHome} aria-label="Leave battle">
-        ←
-      </button>
 
       {hud && (
         <div className="battle-clock">
@@ -573,7 +568,6 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
         <p className="battle-hint">// paused: drag, WASD or the minimap to look around; click an enemy to mark it or the map to set a waypoint. space resumes.</p>
       ) : hud?.early && (
         <p className="battle-hint">
-          {fleetEmpty ? "// your fleet is empty: your flagship flies alone. " : ""}
           // move the cursor away from your flagship to fly toward it; bring it back near to hold still. fly into an edge to cross into the next hex. M opens the map.
         </p>
       )}

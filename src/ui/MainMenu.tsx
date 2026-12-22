@@ -5,7 +5,8 @@ type Props = {
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
-  onEditLayout: () => void;
+  /** Starts a new game: a new world from a new seed. */
+  onNewGame: () => void;
 };
 
 type MenuDialog = "account" | "settings" | "help";
@@ -14,7 +15,7 @@ type MenuDialog = "account" | "settings" | "help";
  * Menu button in the top-left corner. The menu itself is a terminal dialog like every other,
  * anchored under the button; its sub-dialogs stack on top of it.
  */
-export function MainMenu({ open, onToggle, onClose, onEditLayout }: Props) {
+export function MainMenu({ open, onToggle, onClose, onNewGame }: Props) {
   const [dialog, setDialog] = useState<MenuDialog | null>(null);
   const closeDialog = () => setDialog(null);
 
@@ -32,7 +33,7 @@ export function MainMenu({ open, onToggle, onClose, onEditLayout }: Props) {
           placement="corner"
           onClose={onClose}
           actions={[
-            { name: "edit_layout", run: () => void onEditLayout() },
+            { name: "new_game", run: () => void onNewGame() },
             { name: "sign_in", run: () => setDialog("account") },
             { name: "settings", run: () => setDialog("settings") },
             { name: "help", run: () => setDialog("help") },
@@ -46,7 +47,7 @@ export function MainMenu({ open, onToggle, onClose, onEditLayout }: Props) {
 
       {dialog === "account" && (
         <TerminalDialog title="sign in" onClose={closeDialog} actions={[{ name: "sign_in" }, { name: "create_account" }]}>
-          <Comment>accounts aren't built yet. your fleet is saved in this browser for now.</Comment>
+          <Comment>accounts aren't built yet, and games aren't saved yet.</Comment>
         </TerminalDialog>
       )}
 
@@ -61,18 +62,16 @@ export function MainMenu({ open, onToggle, onClose, onEditLayout }: Props) {
 
       {dialog === "help" && (
         <TerminalDialog title="help" size="large" onClose={closeDialog}>
-          <Comment>this is your home system. everything you own orbits your star.</Comment>
+          <Comment>you fly your flagship through an endless map of hexes. everything you own is a ship.</Comment>
           <dl className="term-readout term-help">
-            <div><dt>headquarters</dt><dd>launch battles</dd></div>
-            <div><dt>construction</dt><dd>build and prototype ships, edit your fleet</dd></div>
-            <div><dt>behavior lab</dt><dd>program how your ships behave in battle</dd></div>
-            <div><dt>solar panels</dt><dd>harvest starlight</dd></div>
-            <div><dt>batteries</dt><dd>store the energy the panels collect</dd></div>
-            <div><dt>storage</dt><dd>hold materials for construction</dd></div>
-            <div><dt>fleet</dt><dd>your ships, in orbit on the outer lanes</dd></div>
+            <div><dt>fly</dt><dd>move the cursor away from your flagship to head that way; bring it near to hold still</dd></div>
+            <div><dt>cross</dt><dd>fly into a hex edge to enter the next hex</dd></div>
+            <div><dt>click</dt><dd>an enemy to mark it for your fleet, or anywhere else to set a waypoint</dd></div>
+            <div><dt>M</dt><dd>the map: send ships between hexes, see your territory (pauses the game)</dd></div>
+            <div><dt>space</dt><dd>pause and look around</dd></div>
           </dl>
-          <Comment>hover a structure to pause its orbit. click it to open it.</Comment>
-          <Comment>rearrange your base with edit_layout() in the menu: drag structures to new spots on the grid.</Comment>
+          <Comment>your fleets stay in contact through a chain of hexes you hold, back to your flagship. cut off, they can't be ordered.</Comment>
+          <Comment>the phase advances once you've moved everything out of the hexes you held when it began.</Comment>
         </TerminalDialog>
       )}
     </>

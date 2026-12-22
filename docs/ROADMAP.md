@@ -62,7 +62,7 @@ The first taste of the new game: inside one hex, flying the flagship with a flee
 The big structural step: many hexes, an event-driven world sim, and the phase rhythm.
 
 - [x] Seeded procedural hex map (axial coordinates): endless, each hex seeded from the world seed and its coordinates ([src/sim/map.ts](../src/sim/map.ts)). Hexes are empty space until Milestone 3 adds bodies.
-- [ ] `WorldSim`, event-driven: it acts only when something happens (ships crossed an edge, battle ended, phase check passed). It shares one global tick with every hex.
+- [x] `WorldSim`, event-driven: it acts only when something happens (ships crossed an edge, battle ended, phase check passed). It shares one global tick with every hex. *Done in a simpler form: the `World` checks connection and the phase every tick, which is cheap at this scale; make it event-driven if profiling says so.*
 - [x] One `HexSim` per occupied hex, all stepped in a fixed order in the single worker, all at full fidelity. A hex starts being simulated when ships enter it and stops when it's empty; ships keep their global ids across hexes, and slots are reused.
 - [x] Physical moves: select ships and pick an adjacent hex; the selected ships fly to the facing edge, and each one transfers to the neighbour's arena as it crosses, entering at the matching edge. Moves can be recalled before ships leave. The flagship isn't ordered: it's flown across. Costs wait for the economy (Milestone 3). Retreat is a move of every ship in the hex.
 - [x] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put). With no flagship, nothing is connected.
@@ -71,9 +71,11 @@ The big structural step: many hexes, an event-driven world sim, and the phase rh
 - [x] Battles in other hexes keep running; the player gets a warning and can fly there.
 - [x] Battle outcomes: the winner holds the hex (there's nothing to take until Milestone 3). Retreat by flying out. After a loss, the player chooses where the flagship recovers: any hex where they have ships, 10 s after it fell; with none, it recovers alone in the nearest empty hex.
 - [x] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; frames carry a world summary for the rest. Opening the map pauses the game.
-- [ ] Replace the home star system screen with the map. Remove the legacy base and fleet editor.
+- [x] Replace the home star system screen with the game. Remove the legacy base and fleet editor. The app opens straight into a new game with the default fleet; `new_game()` in the menu starts another.
 
 **Question:** does the phase rhythm work? Moving the whole fleet, new bots arriving, choosing where to go next.
+
+**Done (2026-12-22), with two things deferred:** bot fleets at each phase change (out of play while the map system is judged; the code is in [src/sim/bots.ts](../src/sim/bots.ts)), and move costs (they wait for the economy in Milestone 3). Without bots the question can't be fully answered yet; it carries into the milestone that brings them back.
 
 ## Milestone 3: Charge and the core economy
 

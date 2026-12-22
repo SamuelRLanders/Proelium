@@ -1,53 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { defaultFleet } from "../sim/fleet";
 import { BattleScreen } from "./BattleScreen";
-import { FleetScreen } from "./FleetScreen";
-import { HomeScreen } from "./HomeScreen";
 import { MainMenu } from "./MainMenu";
-import { useBaseLayout } from "./useBaseLayout";
-import { useFleet } from "./useFleet";
-import { useRoute } from "./useRoute";
 
+/** The game: a world on the hex map, flown from the flagship, with the menu in the corner. */
 export function App() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const { route, navigate } = useRoute();
-  const { fleet, setCount, adjust, clear } = useFleet();
-  const { layout, setLayout } = useBaseLayout();
-  const [editingLayout, setEditingLayout] = useState(false);
-  const endEdit = useCallback(() => setEditingLayout(false), []);
-  const startEdit = useCallback(() => {
-    setMenuOpen(false);
-    navigate("home");
-    setEditingLayout(true);
-  }, [navigate]);
-  // Leaving the home page ends edit mode (unsaved changes are dropped).
-  useEffect(() => {
-    if (route !== "home") setEditingLayout(false);
-  }, [route]);
+  /** Bumped to start a new game (a new world from a new seed). */
+  const [game, setGame] = useState(0);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
-  const goHome = useCallback(() => navigate("home"), [navigate]);
-  const goFleet = useCallback(() => navigate("fleet"), [navigate]);
-  const goBattle = useCallback(() => navigate("battle"), [navigate]);
-
-  if (route === "battle") return <BattleScreen fleet={fleet} onHome={goHome} />;
+  const newGame = useCallback(() => {
+    setMenuOpen(false);
+    setGame((g) => g + 1);
+  }, []);
 
   return (
     <>
-      {route === "fleet" ? (
-        <FleetScreen fleet={fleet} onSetCount={setCount} onAdjust={adjust} onClear={clear} onBack={goHome} />
-      ) : (
-        <HomeScreen
-          fleet={fleet}
-          layout={layout}
-          onLayoutChange={setLayout}
-          editing={editingLayout && route === "home"}
-          onEditDone={endEdit}
-          onFleet={goFleet}
-          onBattle={goBattle}
-        />
-      )}
-      {!(editingLayout && route === "home") && (
-        <MainMenu open={menuOpen} onToggle={() => setMenuOpen((o) => !o)} onClose={closeMenu} onEditLayout={startEdit} />
-      )}
+      <BattleScreen key={game} fleet={defaultFleet()} />
+      <MainMenu open={menuOpen} onToggle={() => setMenuOpen((o) => !o)} onClose={closeMenu} onNewGame={newGame} />
     </>
   );
 }
