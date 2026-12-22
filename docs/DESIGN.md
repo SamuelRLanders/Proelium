@@ -183,7 +183,7 @@ Gameplay uses five material categories, each defined by one behavior. Real eleme
 | Category | Use | Behavior |
 | --- | --- | --- |
 | Metals | Building ships | Stable. |
-| Volatiles | Ammunition | A storage ship holding volatiles explodes when hit, damaging nearby ships. |
+| Volatiles | Ammunition | A storage ship holding volatiles explodes when destroyed, damaging nearby ships on both sides; more volatiles, a bigger blast. |
 | Radioactives | Fission fuel | Decay over time and are lost. |
 | Organics (biomass) | Sacrifices; building repair ships | Grow slowly when kept in charged containment. |
 | Exotics | Upgrades; powering monument ships | Make ships lighter, reducing charge drain; power monument ships so they create more beneficial space morphs. |
@@ -577,6 +577,8 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Move cost | Solar energy per ship moved, weighted by class (depots and harvesters cost more), paid from connected depots when ordered. The flagship flies free. | Free moves. | Big fleets cost more to move, as designed. |
 | Exotics (Milestone 3) | Harvested and stored only; their drain reduction comes with upgrades. | Reducing drain at once. | The design ties it to making ships lighter, which is an upgrade. |
 | Coordination overhead | Drain grows gently with the size of a ship's network: all connected ships are one network, and each cut-off hex is its own. | Undefined in code. | Splitting into squadron networks comes with squadrons. |
+| Volatile depots | A depot holding volatiles explodes when it's destroyed, hurting every ship nearby, either side; the blast grows with the volatiles inside. | Exploding on every hit. | One laser hit wiping out a depot would make volatiles unstorable; this still punishes packing ships together. |
+| Choosing what to refine | Per hex: the player picks one material for all their refineries in a hex (on the map); metals by default. A refinery works on any depot in its hex. | Undefined. | One choice per hex is quick to make; refineries don't have to sit next to depots. |
 | Bots (Milestone 3) | Still out of play; a debug action drops a bot fleet into a neighbouring hex for playtesting. | Bot fleets at each phase change. | Test battle drain and volatile depots without committing to bot rules yet. |
 
 ## Open questions and benched ideas

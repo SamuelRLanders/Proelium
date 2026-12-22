@@ -12,6 +12,8 @@ export type ToWorker =
   | { type: "move"; from: HexCoord; dest: HexCoord; ships: MoveCommand["ships"] }
   /** Cancel the moves ordered in hex `from`. */
   | { type: "recall"; from: HexCoord }
+  /** Set what the player's refineries in hex `at` make (an index into MATERIALS). */
+  | { type: "refine"; at: HexCoord; material: number }
   /** Bring the lost flagship back in hex `at` (see RecoverCommand). */
   | { type: "recover"; at: HexCoord }
   /** Mark the enemy ship with this global id (or with null, clear the mark). */
@@ -65,6 +67,8 @@ export interface Frame {
   deaths: Float32Array;
   /** Ram hits since the previous frame: x, y where the hulls met. */
   rams: Float32Array;
+  /** Exploding depots since the previous frame: x, y, radius. */
+  blasts: Float32Array;
   aliveCount: [number, number];
   /** Slot of the human player's flagship, or -1 once it's destroyed. */
   flagship: number;

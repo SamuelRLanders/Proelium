@@ -47,6 +47,11 @@ export class BattleClient {
     this.send({ type: "recall", from });
   }
 
+  /** Sets what the player's refineries in hex `at` make (an index into MATERIALS). */
+  refine(at: HexCoord, material: number): void {
+    this.send({ type: "refine", at, material });
+  }
+
   /** Brings the lost flagship back in hex `at`, where the player still has ships. */
   recover(at: HexCoord): void {
     this.send({ type: "recover", at });

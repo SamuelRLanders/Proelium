@@ -1,5 +1,5 @@
 import { EDGE_NORMALS, makeArena } from "./arena";
-import { generateBodies, type Body } from "./bodies";
+import { generateBodies, MATERIAL_COUNT, MATERIALS, type Body, type Material } from "./bodies";
 import { TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
@@ -103,11 +103,14 @@ export interface WorldSetup {
   /** More ships placed at the start, per hex (tests; later, bot fleets). */
   ships?: { at: HexCoord; ships: ShipPlacement[] }[];
   /** Resources the player starts with, in their depots at home (as much as fits). */
-  stores?: { energy?: number };
+  stores?: Cost;
 }
 
+/** An amount of resources: energy and refined materials. */
+export type Cost = { energy?: number } & Partial<Record<Material, number>>;
+
 /** What a new game starts with in its depots (see DESIGN.md: Milestone 3, starting kit). */
-export const STARTING_STORES: NonNullable<WorldSetup["stores"]> = { energy: 1000 };
+export const STARTING_STORES: Cost = { energy: 1000, metals: 300 };
 
 /** The hex the player starts in. */
 export const HOME: HexCoord = { q: 0, r: 0 };
@@ -124,6 +127,11 @@ export interface HexSummary {
   ships: Partial<Record<FleetClassId, number>> | null;
   /** Solar energy in the player's depots here; null when cut off. */
   energy: number | null;
+  /** Refined stock of each material (MATERIALS order) and raw mix (all together) in the player's depots here; null when cut off. */
+  materials: number[] | null;
+  raw: number | null;
+  /** The material the player's refineries here make (an index into MATERIALS), or null if they have none here (or it's cut off). */
+  refineTarget: number | null;
   /** The player's ships here that want to recharge, and those out of charge (drifting); null when cut off. */
   lowCharge: number | null;
   depleted: number | null;
@@ -164,12 +172,24 @@ export interface Stores {
   energy: number;
   /** How much energy those depots could hold. */
   energyCapacity: number;
+  /** Refined stock of each material (MATERIALS order): what can be spent. */
+  materials: number[];
+  /** Raw mix waiting to be refined, all materials together. */
+  raw: number;
+  /** How much material (raw and refined together) those depots could hold. */
+  materialCapacity: number;
 }
 
 /** How much energy a ship of class index `cls` can hold (0 unless it's a solar depot). */
 function energyCapacity(cls: number): number {
   const s = SHIP_CLASSES[SHIP_CLASS_IDS[cls]!]!.storage;
   return s?.of === "energy" ? s.capacity : 0;
+}
+
+/** How much material a ship of class index `cls` can hold (0 unless it's a material depot). */
+function materialCapacity(cls: number): number {
+  const s = SHIP_CLASSES[SHIP_CLASS_IDS[cls]!]!.storage;
+  return s?.of === "materials" ? s.capacity : 0;
 }
 
 export class World {
@@ -231,14 +251,23 @@ export class World {
   }
 
   /** Puts resources into a side's depots in a hex, the first with room first; what doesn't fit is lost. */
-  private fill(hex: HexSim, p: 0 | 1, stores: NonNullable<WorldSetup["stores"]>): void {
+  private fill(hex: HexSim, p: 0 | 1, stores: Cost): void {
     let energy = Math.max(0, Number(stores.energy) || 0);
-    for (let i = 0; i < hex.count && energy > 0; i++) {
+    const materials = MATERIALS.map((m) => Math.max(0, Number(stores[m]) || 0));
+    for (let i = 0; i < hex.count; i++) {
       if (!hex.alive[i] || hex.team[i] !== p) continue;
       const put = Math.min(energy, energyCapacity(hex.cls[i]!) - hex.energy[i]!);
-      if (put <= 0) continue;
-      hex.energy[i]! += put;
-      energy -= put;
+      if (put > 0) {
+        hex.energy[i]! += put;
+        energy -= put;
+      }
+      for (let k = 0; k < MATERIAL_COUNT; k++) {
+        const room = materialCapacity(hex.cls[i]!) - hex.held(i);
+        const m = Math.min(materials[k]!, room);
+        if (m <= 0) continue;
+        hex.stock[i * MATERIAL_COUNT + k]! += m;
+        materials[k]! -= m;
+      }
     }
   }
 
@@ -252,41 +281,66 @@ export class World {
     return hex ? [hex] : [];
   }
 
-  /** What a player can spend: everything in their depots connected to the flagship (nothing while it's lost). */
-  stores(p: 0 | 1 = PLAYER): Stores {
-    const out: Stores = { energy: 0, energyCapacity: 0 };
-    const f = this.flagshipHex(p);
-    if (!f) return out;
-    for (const hex of this.pool(p, this.coordOf(f))) {
+  /** What's in a list of hexes' depots of one side. */
+  private storesIn(p: 0 | 1, hexes: HexSim[]): Stores {
+    const out: Stores = { energy: 0, energyCapacity: 0, materials: MATERIALS.map(() => 0), raw: 0, materialCapacity: 0 };
+    for (const hex of hexes) {
       for (let i = 0; i < hex.count; i++) {
         if (!hex.alive[i] || hex.team[i] !== p) continue;
         out.energy += hex.energy[i]!;
         out.energyCapacity += energyCapacity(hex.cls[i]!);
+        const cap = materialCapacity(hex.cls[i]!);
+        if (cap <= 0) continue;
+        out.materialCapacity += cap;
+        out.raw += hex.rawHeld(i);
+        for (let k = 0; k < MATERIAL_COUNT; k++) out.materials[k]! += hex.stock[i * MATERIAL_COUNT + k]!;
       }
     }
     return out;
   }
 
+  /** What a player can spend: everything in their depots connected to the flagship (nothing while it's lost). */
+  stores(p: 0 | 1 = PLAYER): Stores {
+    const f = this.flagshipHex(p);
+    return this.storesIn(p, f ? this.pool(p, this.coordOf(f)) : []);
+  }
+
+  /** Whether the depots hex `at` can draw on (see `pool`) hold at least `cost`. */
+  canAfford(p: 0 | 1, at: HexCoord, cost: Cost): boolean {
+    const have = this.storesIn(p, this.pool(p, at));
+    if (!(have.energy >= (cost.energy ?? 0))) return false;
+    return MATERIALS.every((m, k) => have.materials[k]! >= (cost[m] ?? 0));
+  }
+
   /**
-   * Takes `amount` energy from the depots hex `at` can draw on (see `pool`), in step order and
-   * then slot order. If there isn't that much, takes nothing and returns false.
+   * Takes `cost` from the depots hex `at` can draw on (see `pool`), in step order and then slot
+   * order. If they don't hold all of it, takes nothing and returns false.
    */
-  spendEnergy(p: 0 | 1, at: HexCoord, amount: number): boolean {
-    if (!(amount >= 0)) return false;
-    const pool = this.pool(p, at);
-    let have = 0;
-    for (const hex of pool) for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === p) have += hex.energy[i]!;
-    if (have < amount) return false;
-    let left = amount;
-    for (const hex of pool) {
-      for (let i = 0; i < hex.count && left > 0; i++) {
+  spend(p: 0 | 1, at: HexCoord, cost: Cost): boolean {
+    const amounts = [cost.energy ?? 0, ...MATERIALS.map((m) => cost[m] ?? 0)];
+    if (amounts.some((a) => !(a >= 0)) || !this.canAfford(p, at, cost)) return false;
+    let energy = amounts[0]!;
+    const materials = amounts.slice(1);
+    for (const hex of this.pool(p, at)) {
+      for (let i = 0; i < hex.count; i++) {
         if (!hex.alive[i] || hex.team[i] !== p) continue;
-        const take = Math.min(left, hex.energy[i]!);
+        const take = Math.min(energy, hex.energy[i]!);
         hex.energy[i]! -= take;
-        left -= take;
+        energy -= take;
+        for (let k = 0; k < MATERIAL_COUNT; k++) {
+          const o = i * MATERIAL_COUNT + k;
+          const m = Math.min(materials[k]!, hex.stock[o]!);
+          hex.stock[o]! -= m;
+          materials[k]! -= m;
+        }
       }
     }
     return true;
+  }
+
+  /** Takes `amount` energy from the depots hex `at` can draw on (see `spend`). */
+  spendEnergy(p: 0 | 1, at: HexCoord, amount: number): boolean {
+    return this.spend(p, at, { energy: amount });
   }
 
   /** Whether the player's ships in hex `at` are connected to the flagship (see the class comment). */
@@ -438,7 +492,11 @@ export class World {
       let outbound: number[] | null = null;
       let energy: number | null = null;
       let lowCharge: number | null = null, depleted: number | null = null;
+      let materials: number[] | null = null, raw: number | null = null;
       if (connected) {
+        const st = this.storesIn(p, [hex]);
+        materials = st.materials;
+        raw = st.raw;
         ships = {};
         outbound = [0, 0, 0, 0, 0, 0];
         energy = 0;
@@ -461,6 +519,9 @@ export class World {
         connected,
         ships,
         energy,
+        materials,
+        raw,
+        refineTarget: connected && (ships?.refinery ?? 0) > 0 ? hex.refineTarget[p] : null,
         lowCharge,
         depleted,
         outbound,

@@ -320,6 +320,9 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 }
 .world-map-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 .world-map-actions .code-btn:disabled { opacity: 0.4; cursor: default; }
+.world-map-choices { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.world-map-choices .code-btn { padding: 0.12rem 0.5rem; font-size: 0.76rem; }
+.world-map-choices .code-btn[aria-pressed="true"] { color: var(--white); border-color: var(--white); }
 .world-map-log { display: flex; flex-direction: column; gap: 0.2rem; margin-top: 0.8rem; }
 
 .map-hex { fill: transparent; stroke: rgba(255, 255, 255, 0.12); stroke-width: 0.02; cursor: pointer; }

@@ -34,6 +34,7 @@ const steerSent = { dx: 0, dy: 0 };
 const shots: number[] = [];
 const deaths: number[] = [];
 const rams: number[] = [];
+const blasts: number[] = [];
 
 /** A hex input before it's given a tick and a hex. */
 type Untimed<T> = T extends unknown ? Omit<T, "tick"> : never;
@@ -77,6 +78,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       break;
     case "recall":
       world?.queue({ to: "world", kind: "recall", tick: world.tick, player: PLAYER, from: msg.from });
+      break;
+    case "refine":
+      world?.queue({ to: msg.at, kind: "refine", tick: world.tick, player: PLAYER, material: msg.material });
       break;
     case "recover":
       world?.queue({ to: "world", kind: "recover", tick: world.tick, player: PLAYER, at: msg.at });
@@ -122,7 +126,7 @@ function loop(): void {
       const at = world.coordOf(flagshipHex);
       if (!sameHex(at, shownAt)) {
         shownAt = at;
-        shots.length = deaths.length = rams.length = 0;
+        shots.length = deaths.length = rams.length = blasts.length = 0;
       }
     }
     const b = world.hexAt(shownAt);
@@ -130,6 +134,7 @@ function loop(): void {
       shots.push(...b.shots);
       deaths.push(...b.deaths);
       rams.push(...b.rams);
+      blasts.push(...b.blasts);
     }
     acc -= tickMs;
     steps++;
@@ -174,6 +179,7 @@ function post(): void {
     shots: Int32Array.from(shots),
     deaths: Float32Array.from(deaths),
     rams: Float32Array.from(rams),
+    blasts: Float32Array.from(blasts),
     aliveCount: b ? [b.aliveCount[0], b.aliveCount[1]] : [0, 0],
     flagship: b ? b.flagship[PLAYER] : -1,
     lastSeq,
@@ -185,8 +191,9 @@ function post(): void {
   shots.length = 0;
   deaths.length = 0;
   rams.length = 0;
+  blasts.length = 0;
   self.postMessage(frame, [
     frame.pos.buffer, frame.team.buffer, frame.gid.buffer, frame.cls.buffer, frame.alive.buffer, frame.charge.buffer, frame.shots.buffer,
-    frame.deaths.buffer, frame.rams.buffer,
+    frame.deaths.buffer, frame.rams.buffer, frame.blasts.buffer,
   ]);
 }

@@ -74,6 +74,12 @@ export const CLASS_DEFAULT_PROGRAMS: Partial<Record<FleetClassId, Program>> = {
   ],
   solarDepot: STAY_PROGRAM,
   chargingDock: STAY_PROGRAM,
+  materialHarvester: [
+    { when: "lowCharge", do: "recharge" },
+    { when: "always", do: "harvest" },
+  ],
+  materialDepot: STAY_PROGRAM,
+  refinery: STAY_PROGRAM,
 };
 
 /** Programs for some classes; the rest run their class's default. */

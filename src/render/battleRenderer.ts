@@ -47,6 +47,8 @@ interface Blip {
   born: number;
   /** Ram hits: a small, quick ring with no white flash. */
   impact?: boolean;
+  /** Exploding depots: `r` is half the blast's reach. */
+  blast?: boolean;
 }
 
 /** A layer of stars repeated across the sky. `depth` 1 is fixed to the map; lower drifts slower (parallax). */
@@ -186,6 +188,9 @@ export class BattleRenderer {
         color: TEAM_COLORS[frame.deaths[k + 3] as 0 | 1],
         born: now,
       });
+    }
+    for (let k = 0; k < frame.blasts.length; k += 3) {
+      this.blips.push({ x: frame.blasts[k]!, y: frame.blasts[k + 1]!, r: frame.blasts[k + 2]! / 2, color: 0xffffff, born: now, blast: true });
     }
     for (let k = 0; k < frame.rams.length; k += 2) {
       this.blips.push({ x: frame.rams[k]!, y: frame.rams[k + 1]!, r: 6, color: 0xffffff, born: now, impact: true });
@@ -521,6 +526,12 @@ export class BattleRenderer {
     for (const b of this.blips) {
       const k = (now - b.born) / BLIP_LIFE_MS;
       const fade = 1 - k;
+      if (b.blast) {
+        // Exploding volatiles: a wide flash and a ring out to the blast's reach (not scaled up when zoomed out).
+        g.circle(b.x, b.y, b.r * 2 * (0.4 + 0.6 * k)).stroke({ width: lw * 2, color: b.color, alpha: fade });
+        g.circle(b.x, b.y, b.r * fade).fill({ color: 0xffffff, alpha: fade * 0.5 });
+        continue;
+      }
       if (b.impact) {
         g.circle(b.x, b.y, b.r * shipScale * (0.5 + k)).stroke({ width: lw, color: b.color, alpha: fade * 0.8 });
         continue;

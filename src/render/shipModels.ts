@@ -19,6 +19,12 @@ export const SHIP_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
   solarHarvester: { kind: "polygon", points: [0, -8, 3, -3, 12, -3, 12, 3, 3, 3, 0, 8, -3, 3, -12, 3, -12, -3, -3, -3] },
   // A blunt, boxy hull.
   solarDepot: { kind: "polygon", points: [-6, -12, 6, -12, 10, -8, 10, 8, 6, 12, -6, 12, -10, 8, -10, -8] },
+  // A body with two forward claws.
+  materialHarvester: { kind: "polygon", points: [0, -6, 6, -4, 10, -11, 9, 4, 0, 9, -9, 4, -10, -11, -6, -4] },
+  // A plain hexagonal hold.
+  materialDepot: { kind: "polygon", points: [0, -13, 11, -6.5, 11, 6.5, 0, 13, -11, 6.5, -11, -6.5] },
+  // A big drum between two smaller ones.
+  refinery: { kind: "circles", circles: [{ x: 0, y: 0, r: 8 }, { x: -10, y: 2, r: 4.5 }, { x: 10, y: 2, r: 4.5 }] },
   // A ring of arms around a hub: berths for ships to charge at.
   chargingDock: {
     kind: "circles",

@@ -13,6 +13,7 @@ type Props = {
   onMove: (from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]) => void;
   onRecall: (from: HexCoord) => void;
   onRecover: (at: HexCoord) => void;
+  onRefine: (at: HexCoord, material: number) => void;
   onClose: () => void;
 };
 
@@ -75,7 +76,7 @@ function BodyGlyphs({ bodies, x, y }: { bodies: Pick<Body, "kind" | "amount" | "
  * left, and moves on their way. Select a hex in contact, choose how many of each class go, click a
  * neighbouring hex, and send(). The flagship isn't sent from here: it's flown across.
  */
-export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }: Props) {
+export function MapView({ summary, shown, onMove, onRecall, onRecover, onRefine, onClose }: Props) {
   const held = useMemo(() => new Map(summary.hexes.map((h) => [coordKey(h.at), h])), [summary]);
   const flagshipHex = summary.hexes.find((h) => h.flagship);
   const [selected, setSelected] = useState<HexCoord | null>(flagshipHex?.at ?? null);
@@ -83,6 +84,8 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
   const [counts, setCounts] = useState<Counts>({ ...sel?.ships });
   const [dest, setDest] = useState<HexCoord | null>(null);
   const [log, setLog] = useState<string[]>([]);
+  /** Refine targets chosen while the map is open (the summary only catches up when the game runs). */
+  const [refining, setRefining] = useState<Record<string, number>>({});
 
   const phaseKeys = useMemo(() => new Set(summary.phaseHexes.map(coordKey)), [summary]);
   const known = useMemo(() => new Map(summary.known.map((k) => [coordKey(k.at), k])), [summary]);
@@ -256,6 +259,14 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
                   {(sel.enemies ?? 0) > 0 ? ` · ${sel.enemies} enemies` : ""}
                   {sel.battle ? " · battle" : ""}
                 </span>
+                <span className="battle-note">
+                  //{" "}
+                  {MATERIALS.map((m, k) => [m, Math.floor(sel.materials?.[k] ?? 0)] as const)
+                    .filter(([, n]) => n > 0)
+                    .map(([m, n]) => `${m} ${n.toLocaleString("en-US")}`)
+                    .join(", ") || "no materials"}
+                  {(sel.raw ?? 0) >= 1 ? ` · raw mix ${Math.floor(sel.raw!).toLocaleString("en-US")}` : ""}
+                </span>
                 {canSendFrom && (
                   <>
                     {FLEET_CLASS_IDS.filter((id) => (sel.ships![id] ?? 0) > 0).map((id) => {
@@ -282,6 +293,30 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
                   </>
                 )}
                 {sel.flagship && <span className="battle-note">// the flagship isn't sent: fly it across an edge</span>}
+                {sel.refineTarget !== null && (
+                  <>
+                    <span className="battle-note">// refineries here make:</span>
+                    <div className="world-map-choices">
+                      {MATERIALS.map((m, k) => {
+                        const current = refining[coordKey(selected)] ?? sel.refineTarget;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            className="code-btn"
+                            aria-pressed={current === k}
+                            onClick={() => {
+                              onRefine(selected, k);
+                              setRefining((r) => ({ ...r, [coordKey(selected)]: k }));
+                            }}
+                          >
+                            {m}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
                 <div className="world-map-actions">
                   {canSendFrom && (
                     <button type="button" className="code-btn" onClick={send} disabled={!dest}>

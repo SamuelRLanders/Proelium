@@ -5,7 +5,9 @@
  * The numbers are first guesses, to be tuned in playtests.
  */
 
-export type ShipClassId = "flagship" | "fighter" | "rammer" | "solarHarvester" | "solarDepot" | "chargingDock";
+export type ShipClassId =
+  | "flagship" | "fighter" | "rammer"
+  | "solarHarvester" | "solarDepot" | "chargingDock" | "materialHarvester" | "materialDepot" | "refinery";
 
 /** Classes a fleet can be built from (the flagship is unique and not built). */
 export type FleetClassId = Exclude<ShipClassId, "flagship">;
@@ -38,10 +40,12 @@ export interface ShipClass {
   /** Collision and hit radius, world units. */
   radius: number;
   attack: Attack;
-  /** Collects from a body in its hex, per second: solar energy from a star. */
-  harvest?: { from: "star"; rate: number };
-  /** Holds this much of something. */
-  storage?: { of: "energy"; capacity: number };
+  /** Collects from a body in its hex, per second: solar energy from a star, or a planet's raw mix. */
+  harvest?: { from: "star" | "planet"; rate: number };
+  /** Holds this much of something: energy, or materials (refined stock plus one raw mix, together). */
+  storage?: { of: "energy" | "materials"; capacity: number };
+  /** Refineries: raw material refined per second. */
+  refine?: { rate: number };
   /**
    * Charge it holds when full, in seconds of base drain (see hexSim.ts). Every ship but the
    * flagship has charge.
@@ -132,13 +136,59 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     charge: 400,
     dock: { berths: 3, rate: 10, energyPerCharge: 0.25 },
   },
+  materialHarvester: {
+    id: "materialHarvester",
+    name: "Material harvester",
+    role: "Mining",
+    description: "Circles a planet and pulls its raw mix into a material depot in the same hex.",
+    cost: 6,
+    health: 40,
+    speed: 25,
+    agility: 1,
+    radius: 12,
+    attack: { kind: "none" },
+    harvest: { from: "planet", rate: 2 },
+    charge: 300,
+  },
+  materialDepot: {
+    id: "materialDepot",
+    name: "Material depot",
+    role: "Storage",
+    description: "Stores refined materials and one raw mix. Holding volatiles, it explodes when destroyed.",
+    cost: 6,
+    health: 60,
+    speed: 20,
+    agility: 0.8,
+    radius: 14,
+    attack: { kind: "none" },
+    storage: { of: "materials", capacity: 1000 },
+    charge: 300,
+  },
+  refinery: {
+    id: "refinery",
+    name: "Refinery",
+    role: "Refining",
+    description: "Turns the raw mixes in depots in its hex into one chosen material. The rest is lost.",
+    cost: 8,
+    health: 70,
+    speed: 18,
+    agility: 0.8,
+    radius: 15,
+    attack: { kind: "none" },
+    refine: { rate: 3 },
+    charge: 300,
+  },
 };
 
 /** Every class, in sim index order. */
-export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock"];
+export const SHIP_CLASS_IDS: readonly ShipClassId[] = [
+  "flagship", "fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock", "materialHarvester", "materialDepot", "refinery",
+];
 
 /** Buildable classes, in display order. */
-export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock"];
+export const FLEET_CLASS_IDS: readonly FleetClassId[] = [
+  "fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock", "materialHarvester", "materialDepot", "refinery",
+];
 
 /** Buildable classes that fight. */
 export const COMBAT_CLASS_IDS: readonly FleetClassId[] = FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].attack.kind !== "none");

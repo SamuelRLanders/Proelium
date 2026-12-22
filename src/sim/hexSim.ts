@@ -1,5 +1,5 @@
 import { confinePoint, EDGE_NORMALS, inArena, makeArena, spiral, type Arena } from "./arena";
-import { STAR, type Body } from "./bodies";
+import { MATERIAL_COUNT, METALS, ORGANICS, PLANET, RADIOACTIVES, STAR, VOLATILES, type Body } from "./bodies";
 import { MAX_SHIPS, TICK_RATE } from "./constants";
 import type { Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
@@ -80,6 +80,10 @@ export interface ShipState {
   charge: number;
   /** It was on its way to recharge (see the lowCharge condition). */
   recharging: boolean;
+  /** Material depots: the raw mix it holds (per material), the body it came from (-1: none), and refined stock. */
+  raw: number[];
+  rawSource: number;
+  stock: number[];
   /** The edge it left through (index into EDGE_NORMALS). */
   edge: number;
   /** It was its side's flagship. */
@@ -132,7 +136,15 @@ export interface SteerInput {
   dy: number;
 }
 
-export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput;
+/** Sets the material the player's refineries in this hex turn raw mixes into (an index into MATERIALS). */
+export interface RefineInput {
+  kind: "refine";
+  tick: number;
+  player: number;
+  material: number;
+}
+
+export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput | RefineInput;
 
 const RAM = 0, LASER = 1, UNARMED = 2;
 
@@ -165,6 +177,12 @@ interface ClassStats {
   cooldown: number;
   /** Harvesters: energy collected from a star per tick (0: not a solar harvester). */
   solarRate: number;
+  /** Harvesters: raw material pulled from a planet per tick (0: not a material harvester). */
+  planetRate: number;
+  /** Material depots: raw plus refined material it holds at most (0: not a material depot). */
+  materialCapacity: number;
+  /** Refineries: raw material refined per tick (0: not a refinery). */
+  refineRate: number;
   /** Solar depots: energy it holds at most (0: not a depot). */
   energyCapacity: number;
   /** Charge when full (0: needs none, like the flagship). */
@@ -191,6 +209,9 @@ const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
     rangeSq: range * range,
     cooldown: a.kind === "none" ? 1 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
     solarRate: c.harvest?.from === "star" ? c.harvest.rate / TICK_RATE : 0,
+    planetRate: c.harvest?.from === "planet" ? c.harvest.rate / TICK_RATE : 0,
+    materialCapacity: c.storage?.of === "materials" ? c.storage.capacity : 0,
+    refineRate: (c.refine?.rate ?? 0) / TICK_RATE,
     energyCapacity: c.storage?.of === "energy" ? c.storage.capacity : 0,
     chargeCap: c.charge ?? 0,
     berths: c.dock?.berths ?? 0,
@@ -250,6 +271,20 @@ export const MAX_DOCKS = 4;
 const DOCK_BERTH = 30;
 const DOCK_REACH = 60;
 const ARRIVE_SLOWDOWN = 120;
+/**
+ * Materials: radioactives decay, losing RADIOACTIVE_DECAY of what's there a tick (a half-life of
+ * about ten minutes); organics in a depot that has charge grow by ORGANIC_GROWTH a tick (doubling
+ * in about twenty minutes) while there's room. A material depot holding volatiles explodes when
+ * destroyed: everything within BLAST_BASE + BLAST_SCALE * sqrt(volatiles) takes up to
+ * BLAST_DAMAGE_BASE + BLAST_DAMAGE_SCALE * volatiles (at most BLAST_DAMAGE_MAX), less with distance.
+ */
+const RADIOACTIVE_DECAY = 0.693 / (600 * TICK_RATE);
+const ORGANIC_GROWTH = 0.693 / (1200 * TICK_RATE);
+const BLAST_BASE = 40;
+const BLAST_SCALE = 2;
+const BLAST_DAMAGE_BASE = 20;
+const BLAST_DAMAGE_SCALE = 0.1;
+const BLAST_DAMAGE_MAX = 150;
 /** Distance between neighbouring cells of a fleet formation (and of the bot fleets' entry rows). */
 export const FORMATION_SPACING = 30;
 /** A ship sent to an edge aims this far past it, so it arrives at speed rather than easing in. */
@@ -319,6 +354,13 @@ export class HexSim {
   readonly charge = new Float64Array(MAX_SHIPS);
   /** 1 while a ship wants to recharge: from when it falls below LOW_CHARGE until it's full. */
   readonly recharging = new Uint8Array(MAX_SHIPS);
+  /** Material depots: the raw mix each holds (MATERIAL_COUNT per slot), and the body it came from (-1: none). */
+  readonly raw = new Float64Array(MAX_SHIPS * MATERIAL_COUNT);
+  readonly rawSource = new Int32Array(MAX_SHIPS).fill(-1);
+  /** Material depots: refined stock (MATERIAL_COUNT per slot). */
+  readonly stock = new Float64Array(MAX_SHIPS * MATERIAL_COUNT);
+  /** The material each side's refineries here turn raw mixes into. */
+  readonly refineTarget: [number, number] = [METALS, METALS];
 
   /**
    * Each side's network size, for drain: the world sets it every step (all the ships connected to
@@ -348,6 +390,8 @@ export class HexSim {
   readonly shots: number[] = [];
   readonly deaths: number[] = [];
   readonly rams: number[] = [];
+  /** Exploding depots in the last step, as [x, y, radius] triples. */
+  readonly blasts: number[] = [];
   /** Ships that left the hex in the last step, in the order they left. */
   readonly departures: ShipState[] = [];
 
@@ -369,6 +413,9 @@ export class HexSim {
   private readonly exits: number[] = [];
   /** Each side's solar depots here, in slot order (rebuilt every step). */
   private readonly solarDepots: [number[], number[]] = [[], []];
+  /** Each side's material depots and refineries here, in slot order (rebuilt every step). */
+  private readonly materialDepots: [number[], number[]] = [[], []];
+  private readonly refineries: [number[], number[]] = [[], []];
   /** Each side's working charging docks here (at most MAX_DOCKS), in slot order (rebuilt every step). */
   private readonly docks: [number[], number[]] = [[], []];
   /** Each side's ships with charge that aren't depleted, counted at the start of the step. */
@@ -424,6 +471,7 @@ export class HexSim {
     this.shots.length = 0;
     this.deaths.length = 0;
     this.rams.length = 0;
+    this.blasts.length = 0;
     this.departures.length = 0;
 
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
@@ -434,6 +482,8 @@ export class HexSim {
     this.grid.build(this.x, this.y, this.alive, this.count);
     for (const p of [PLAYER, ENEMY] as const) {
       this.solarDepots[p].length = 0;
+      this.materialDepots[p].length = 0;
+      this.refineries[p].length = 0;
       this.docks[p].length = 0;
       this.charged[p] = 0;
     }
@@ -441,12 +491,15 @@ export class HexSim {
       if (!this.alive[i]) continue;
       const s = CLASS_STATS[this.cls[i]!]!, team = this.team[i] as 0 | 1;
       if (s.energyCapacity > 0) this.solarDepots[team].push(i);
+      if (s.materialCapacity > 0) this.materialDepots[team].push(i);
+      if (s.refineRate > 0) this.refineries[team].push(i);
       if (s.berths > 0 && this.charge[i]! > 0 && this.docks[team].length < MAX_DOCKS) this.docks[team].push(i);
       if (s.chargeCap > 0 && this.charge[i]! > 0) this.charged[team]++;
     }
     for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
 
     this.chargeAtDocks();
+    this.processMaterials();
 
     // Ships that reached their edge this tick leave (unless something destroyed them first).
     for (let k = 0; k < this.exits.length; k += 2) {
@@ -489,6 +542,11 @@ export class HexSim {
         return true;
       case "steer":
         return this.setSteer(p, input.dx, input.dy);
+      case "refine":
+        if (!Number.isInteger(input.material) || input.material < 0 || input.material >= MATERIAL_COUNT) return false;
+        if (this.refineTarget[p] === input.material) return false;
+        this.refineTarget[p] = input.material;
+        return true;
       default:
         return false;
     }
@@ -559,6 +617,11 @@ export class HexSim {
     this.energy[i] = s.energy;
     this.charge[i] = s.charge;
     this.recharging[i] = s.recharging ? 1 : 0;
+    for (let k = 0; k < MATERIAL_COUNT; k++) {
+      this.raw[i * MATERIAL_COUNT + k] = s.raw[k] ?? 0;
+      this.stock[i * MATERIAL_COUNT + k] = s.stock[k] ?? 0;
+    }
+    this.rawSource[i] = s.rawSource;
     this.gid[i] = s.gid;
     this.registry.move(s.gid, this.hexId, i);
     if (s.flagship) this.flagship[s.team as 0 | 1] = i;
@@ -595,6 +658,9 @@ export class HexSim {
     this.energy[i] = 0;
     this.charge[i] = CLASS_STATS[c]!.chargeCap;
     this.recharging[i] = 0;
+    this.raw.fill(0, i * MATERIAL_COUNT, (i + 1) * MATERIAL_COUNT);
+    this.stock.fill(0, i * MATERIAL_COUNT, (i + 1) * MATERIAL_COUNT);
+    this.rawSource[i] = -1;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
@@ -631,6 +697,9 @@ export class HexSim {
       energy: this.energy[i]!,
       charge: this.charge[i]!,
       recharging: this.recharging[i] === 1,
+      raw: Array.from(this.raw.subarray(i * MATERIAL_COUNT, (i + 1) * MATERIAL_COUNT)),
+      rawSource: this.rawSource[i]!,
+      stock: Array.from(this.stock.subarray(i * MATERIAL_COUNT, (i + 1) * MATERIAL_COUNT)),
       edge,
       flagship: this.flagship[team] === i,
     });
@@ -672,7 +741,7 @@ export class HexSim {
     // Charge drains; at zero the ship is depleted and only drifts.
     if (s.chargeCap > 0) {
       let drain = BASE_DRAIN * (t >= 0 ? BATTLE_DRAIN : 1) * (1 + this.networkSize(team) / NETWORK_SCALE);
-      if (s.energyCapacity > 0) drain += (FULL_DEPOT_DRAIN * this.energy[i]!) / s.energyCapacity;
+      drain += FULL_DEPOT_DRAIN * this.fullness(i, s);
       const c = Math.max(0, this.charge[i]! - drain);
       this.charge[i] = c;
       if (this.docks[team].length === 0) this.recharging[i] = 0;
@@ -775,13 +844,14 @@ export class HexSim {
         }
         // A dock low on charge charges itself where it is.
       } else if (act === DO_HARVEST) {
-        const b = s.solarRate > 0 ? this.nearestStar(i) : null;
+        const b = s.solarRate > 0 ? this.nearestBody(i, STAR) : s.planetRate > 0 ? this.nearestBody(i, PLANET) : null;
         const v = b
           ? this.orbit(i, b.x, b.y, b.radius + HARVEST_ORBIT + (i % 3) * HARVEST_SPREAD, s)
           : this.orbit(i, this.arena.cx, this.arena.cy, ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD, s);
         dvx = v[0]!;
         dvy = v[1]!;
-        if (b) this.collectSolar(i, team, b, s);
+        if (b && s.solarRate > 0) this.collectSolar(i, team, b, s);
+        else if (b) this.collectMaterial(i, team, b, s);
       }
       // DO_NOTHING (or attack with no enemy in sight): hold still.
     }
@@ -972,11 +1042,32 @@ export class HexSim {
     return this.orbitOut;
   }
 
-  /** The nearest star here with energy left (the first such, on a tie), or null. */
-  private nearestStar(i: number): Body | null {
+  /** How full a depot is, 0 to 1 (0 for anything else). */
+  private fullness(i: number, s: ClassStats): number {
+    if (s.energyCapacity > 0) return this.energy[i]! / s.energyCapacity;
+    if (s.materialCapacity > 0) return this.held(i) / s.materialCapacity;
+    return 0;
+  }
+
+  /** Material in depot i, raw and refined together. */
+  held(i: number): number {
+    let sum = 0;
+    for (let k = i * MATERIAL_COUNT; k < (i + 1) * MATERIAL_COUNT; k++) sum += this.raw[k]! + this.stock[k]!;
+    return sum;
+  }
+
+  /** Raw material in depot i. */
+  rawHeld(i: number): number {
+    let sum = 0;
+    for (let k = i * MATERIAL_COUNT; k < (i + 1) * MATERIAL_COUNT; k++) sum += this.raw[k]!;
+    return sum;
+  }
+
+  /** The nearest body of a kind here with something left (the first such, on a tie), or null. */
+  private nearestBody(i: number, kind: number): Body | null {
     let best: Body | null = null, bestD2 = Infinity;
     for (const b of this.bodies) {
-      if (b.kind !== STAR || b.amount <= 0) continue;
+      if (b.kind !== kind || b.amount <= 0) continue;
       const dx = b.x - this.x[i]!, dy = b.y - this.y[i]!;
       const d2 = dx * dx + dy * dy;
       if (d2 < bestD2) {
@@ -1006,6 +1097,83 @@ export class HexSim {
       b.amount -= put;
     }
     if (b.amount < 0) b.amount = 0; // rounding
+  }
+
+  /**
+   * Material harvester i, close enough to planet b, pulls this tick's raw mix into one of its
+   * side's material depots here: the first already holding b's mix with room, else the first with
+   * no raw mix and room. With neither, it collects nothing.
+   */
+  private collectMaterial(i: number, team: 0 | 1, b: Body, s: ClassStats): void {
+    const dx = b.x - this.x[i]!, dy = b.y - this.y[i]!;
+    const reach = b.radius + HARVEST_REACH;
+    if (dx * dx + dy * dy > reach * reach) return;
+    let depot = -1;
+    for (const pass of [0, 1]) {
+      for (const d of this.materialDepots[team]) {
+        if (!this.alive[d] || this.rawSource[d] !== (pass === 0 ? b.id : -1)) continue;
+        if (CLASS_STATS[this.cls[d]!]!.materialCapacity - this.held(d) > 0) {
+          depot = d;
+          break;
+        }
+      }
+      if (depot >= 0) break;
+    }
+    if (depot < 0) return;
+    const room = CLASS_STATS[this.cls[depot]!]!.materialCapacity - this.held(depot);
+    const take = Math.min(s.planetRate, b.amount, room);
+    if (take <= 0) return;
+    this.rawSource[depot] = b.id;
+    for (let k = 0; k < MATERIAL_COUNT; k++) this.raw[depot * MATERIAL_COUNT + k]! += take * b.mix[k]!;
+    b.amount -= take;
+    if (b.amount < 0) b.amount = 0; // rounding
+  }
+
+  /**
+   * Refineries turn raw mixes into stock of their side's chosen material, each taking from the
+   * first depot with raw material left: of what it takes, only the chosen material's share is
+   * kept. Then radioactives decay and organics grow (in depots with charge).
+   */
+  private processMaterials(): void {
+    for (const p of [PLAYER, ENEMY] as const) {
+      const target = this.refineTarget[p];
+      for (const r of this.refineries[p]) {
+        if (!this.alive[r] || this.charge[r]! <= 0) continue;
+        let left = CLASS_STATS[this.cls[r]!]!.refineRate;
+        for (const d of this.materialDepots[p]) {
+          if (left <= 0) break;
+          if (!this.alive[d]) continue;
+          const total = this.rawHeld(d);
+          if (total <= 0) continue;
+          const take = Math.min(left, total);
+          const o = d * MATERIAL_COUNT;
+          const kept = (take * this.raw[o + target]!) / total;
+          if (take >= total) this.raw.fill(0, o, o + MATERIAL_COUNT);
+          else for (let k = 0; k < MATERIAL_COUNT; k++) this.raw[o + k]! -= (take * this.raw[o + k]!) / total;
+          this.stock[o + target]! += kept;
+          left -= take;
+          if (this.rawHeld(d) <= 0) {
+            this.raw.fill(0, o, o + MATERIAL_COUNT);
+            this.rawSource[d] = -1;
+          }
+        }
+      }
+      for (const d of this.materialDepots[p]) {
+        if (!this.alive[d]) continue;
+        const o = d * MATERIAL_COUNT;
+        this.raw[o + RADIOACTIVES]! *= 1 - RADIOACTIVE_DECAY;
+        this.stock[o + RADIOACTIVES]! *= 1 - RADIOACTIVE_DECAY;
+        if (this.charge[d]! > 0) {
+          const room = CLASS_STATS[this.cls[d]!]!.materialCapacity - this.held(d);
+          const organics = this.raw[o + ORGANICS]! + this.stock[o + ORGANICS]!;
+          const grow = Math.min(room, organics * ORGANIC_GROWTH);
+          if (grow > 0 && organics > 0) {
+            this.raw[o + ORGANICS]! += (grow * this.raw[o + ORGANICS]!) / organics;
+            this.stock[o + ORGANICS]! += (grow * this.stock[o + ORGANICS]!) / organics;
+          }
+        }
+      }
+    }
   }
 
   /** The action of the first rule in ship i's program whose condition holds (t: the enemy it sees, or -1). */
@@ -1120,7 +1288,27 @@ export class HexSim {
     if (!this.alive[i]) return;
     this.deaths.push(this.x[i]!, this.y[i]!, this.cls[i]!, this.team[i]!);
     this.registry.release(this.gid[i]!);
+    const volatiles = this.raw[i * MATERIAL_COUNT + VOLATILES]! + this.stock[i * MATERIAL_COUNT + VOLATILES]!;
     this.vacate(i);
+    if (volatiles > 0) this.explode(this.x[i]!, this.y[i]!, volatiles);
+  }
+
+  /** A depot's volatiles go up at (x, y): every ship in range, either side, takes damage, less further out (see BLAST_BASE). */
+  private explode(x: number, y: number, volatiles: number): void {
+    const r = BLAST_BASE + BLAST_SCALE * Math.sqrt(volatiles);
+    const dmg = Math.min(BLAST_DAMAGE_MAX, BLAST_DAMAGE_BASE + BLAST_DAMAGE_SCALE * volatiles);
+    this.blasts.push(x, y, r);
+    // Collect first, then damage: a chain of exploding depots mustn't change who this blast hits.
+    const hit: number[] = [];
+    for (let j = 0; j < this.count; j++) {
+      if (!this.alive[j]) continue;
+      const dx = this.x[j]! - x, dy = this.y[j]! - y;
+      if (dx * dx + dy * dy <= r * r) hit.push(j);
+    }
+    for (const j of hit) {
+      const dx = this.x[j]! - x, dy = this.y[j]! - y;
+      this.damage(j, dmg * (1 - Math.sqrt(dx * dx + dy * dy) / r));
+    }
   }
 }
 
@@ -1140,6 +1328,12 @@ export function stateHash(b: HexSim): number {
   mix(b.hp);
   mix(b.energy);
   mix(b.charge);
+  for (const arr of [b.raw, b.stock]) {
+    const words = new Uint32Array(arr.buffer, 0, b.count * MATERIAL_COUNT * 2);
+    for (let k = 0; k < words.length; k++) h = Math.imul(h ^ words[k]!, 0x01000193);
+  }
+  for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.rawSource[i]!, 0x01000193);
+  h = Math.imul(h ^ b.refineTarget[0] ^ (b.refineTarget[1] << 4), 0x01000193);
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]! ^ (b.gid[i]! << 1) ^ ((b.exitEdge[i]! + 1) << 24), 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasWaypoint[p] ? 1 : 0), 0x01000193);

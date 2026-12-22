@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER } from "../sim/hexSim";
+import { MATERIALS } from "../sim/bodies";
 import { sameHex, type HexCoord } from "../sim/map";
 import { STARTING_STORES, type MoveCommand, type WorldSetup, type WorldSummary } from "../sim/world";
 import { MapView } from "./MapView";
@@ -47,6 +48,9 @@ interface Hud {
   energy: [number, number];
   /** Ships in contact that are out of charge, drifting. */
   depleted: number;
+  /** Refined materials the player can spend (MATERIALS order), and raw mix waiting, in whole units. */
+  materials: number[];
+  raw: number;
 }
 
 const hexLabel = (at: HexCoord) => `${at.q}, ${at.r}`;
@@ -117,6 +121,8 @@ function toHud(frame: Frame, intents: Intents): Hud {
     holds: w.hexes.map((h) => h.at),
     energy: [Math.floor(w.stores.energy), Math.round(w.stores.energyCapacity)],
     depleted: w.hexes.reduce((n, h) => n + (h.depleted ?? 0), 0),
+    materials: w.stores.materials.map((m) => Math.floor(m)),
+    raw: Math.floor(w.stores.raw),
   };
 }
 
@@ -134,7 +140,12 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.energy[1] === b.energy[1] &&
     a.battles.join(" ") === b.battles.join(" ") &&
     a.holds.map(hexLabel).join(" ") === b.holds.map(hexLabel).join(" ") &&
-    (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1] && a.energy[0] === b.energy[0]))
+    (ignoreAlive ||
+      (a.alive[0] === b.alive[0] &&
+        a.alive[1] === b.alive[1] &&
+        a.energy[0] === b.energy[0] &&
+        a.raw === b.raw &&
+        a.materials.every((m, k) => m === b.materials[k])))
   );
 }
 
@@ -473,6 +484,7 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
   const recover = (at: HexCoord) => clientRef.current?.recover(at);
   const move = (from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]) => clientRef.current?.move(from, dest, ships);
   const recall = (from: HexCoord) => clientRef.current?.recall(from);
+  const refine = (at: HexCoord, material: number) => clientRef.current?.refine(at, material);
 
   return (
     <div className="battle">
@@ -502,6 +514,13 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
           </span>
           <span className="battle-note" title="Energy in your depots in contact, and what they can hold">
             energy {hud.energy[0].toLocaleString("en-US")} / {hud.energy[1].toLocaleString("en-US")}
+          </span>
+          <span className="battle-note" title="Refined materials you can spend, and raw mix waiting for a refinery">
+            {MATERIALS.map((m, k) => [m, hud.materials[k]!] as const)
+              .filter(([, n]) => n > 0)
+              .map(([m, n]) => `${m} ${n.toLocaleString("en-US")}`)
+              .join(" · ") || "no materials"}
+            {hud.raw > 0 ? ` · raw ${hud.raw.toLocaleString("en-US")}` : ""}
           </span>
           {hud.depleted > 0 && (
             <span className="battle-warning" title="They drift and take damage until a dock charges them">
@@ -590,7 +609,15 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
       )}
 
       {map && (
-        <MapView summary={map.summary} shown={map.shown} onMove={move} onRecall={recall} onRecover={recover} onClose={toggleMap} />
+        <MapView
+          summary={map.summary}
+          shown={map.shown}
+          onMove={move}
+          onRecall={recall}
+          onRecover={recover}
+          onRefine={refine}
+          onClose={toggleMap}
+        />
       )}
     </div>
   );
