@@ -30,7 +30,7 @@ Small and mostly invisible. Prepares the code for everything after it.
 
 - [x] Commit the redesign docs.
 - [x] Rename the battle sim's concepts toward a hex arena (`Battle` → `HexSim`), with no change in behavior. Existing tests keep passing.
-- [ ] Add global ship ids: a registry mapping a permanent id to (hex, slot), so a ship keeps its identity when it changes hex. Ship programs, squadrons and upgrades will hang off this id.
+- [x] Add global ship ids: a registry mapping a permanent id to (hex, slot), so a ship keeps its identity when it changes hex. Ship programs, squadrons and upgrades will hang off this id.
 - [ ] Generalize the input format so each input targets either the world or a specific hex.
 - [x] Remove the current debris mechanic (chunks, shot blocking, sidestepping, debris avoidance, and its renderer sprites and events). It isn't in the new design. It could return later as hex terrain.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { randomFleet } from "./ai";
 import { HexSim, DETECTION_RANGE, ENEMY, PLAYER, stateHash, type HexSetup, type Input, type SpawnInput } from "./hexSim";
+import { NO_HEX, ShipRegistry } from "./registry";
 import { defaultFleet, emptyFleet, fleetCost, POINT_CAP } from "./fleet";
 import { Rng } from "./rng";
 
@@ -336,6 +337,57 @@ describe("HexSim", () => {
       b.step();
       expect(b.phase).toBe("deploy");
       expect(b.yielded).toBe(-1);
+    });
+  });
+
+  describe("global ids", () => {
+    /** Every live ship's id resolves to its own slot in this hex; dead ships' ids resolve to nothing. */
+    function expectRegistryMatches(b: HexSim): void {
+      const seen = new Set<number>();
+      for (let i = 0; i < b.count; i++) {
+        const id = b.gid[i]!;
+        expect(seen.has(id)).toBe(false);
+        seen.add(id);
+        if (b.alive[i]) expect([b.registry.hexOf(id), b.registry.slotOf(id)]).toEqual([b.hexId, i]);
+        else expect(b.registry.hexOf(id)).toBe(NO_HEX);
+      }
+    }
+
+    it("gives every ship its own id, which the registry resolves to its slot", () => {
+      const b = new HexSim(setup(), new ShipRegistry(), 3);
+      for (const input of deployInputs()) b.queue(input);
+      while (b.tick < 400 && b.phase !== "over") {
+        b.step();
+        if (b.tick % 20 === 0) expectRegistryMatches(b);
+      }
+      expect(b.deaths.length + b.count).toBeGreaterThan(0);
+      expect(b.registry.count).toBe(b.count);
+      expectRegistryMatches(b);
+    });
+
+    it("keeps ids when a deployment removal shifts slots, and drops the removed ships' ids", () => {
+      const b = new HexSim(setup({ deployTicks: undefined, playerFleet: { ...emptyFleet(), drone: 1, fighter: 2 } }));
+      b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 100, y: 100 });
+      b.queue({ tick: 0, player: PLAYER, classId: "drone", x: 300, y: 300 });
+      b.queue({ tick: 0, player: PLAYER, classId: "fighter", x: 500, y: 500 });
+      b.step();
+      expect(Array.from(b.gid.subarray(0, 5))).toEqual([0, 1, 2, 3, 4]);
+      b.queue({ kind: "remove", tick: b.tick, player: PLAYER, x: 300, y: 300, radius: 10 });
+      b.step();
+      expect(Array.from(b.gid.subarray(0, b.count))).toEqual([0, 4]);
+      for (const id of [1, 2, 3]) expect(b.registry.hexOf(id)).toBe(NO_HEX);
+      expectRegistryMatches(b);
+      // Placing the bundle again makes new ships with new ids.
+      b.queue({ tick: b.tick, player: PLAYER, classId: "drone", x: 300, y: 600 });
+      b.step();
+      expect(Array.from(b.gid.subarray(0, b.count))).toEqual([0, 4, 5, 6, 7]);
+      expectRegistryMatches(b);
+    });
+
+    it("hands out the same ids on replay", () => {
+      const a = run(setup(), deployInputs(), 600);
+      const b = run(setup(), a.inputLog, 600);
+      expect(Array.from(b.gid.subarray(0, b.count))).toEqual(Array.from(a.gid.subarray(0, a.count)));
     });
   });
 

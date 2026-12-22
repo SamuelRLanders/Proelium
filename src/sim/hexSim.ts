@@ -2,6 +2,7 @@ import { randomDeployment, randomFleet } from "./ai";
 import { MAX_MISSILES, MAX_SHIPS, TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
+import { ShipRegistry } from "./registry";
 import { Rng } from "./rng";
 import { SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
 
@@ -209,6 +210,8 @@ export class HexSim {
   readonly alive = new Uint8Array(MAX_SHIPS);
   /** Which placement each ship came from: drones placed together share a group. */
   readonly group = new Int32Array(MAX_SHIPS);
+  /** Each ship's global id in the world's ShipRegistry: permanent, unlike its slot here. */
+  readonly gid = new Int32Array(MAX_SHIPS);
   private nextGroup = 0;
   /** Goes up whenever deployment removals shift ship indices. */
   rosterVersion = 0;
@@ -251,7 +254,15 @@ export class HexSim {
   private readonly grid: SpatialGrid;
   private pending: Input[] = [];
 
-  constructor(setup: HexSetup) {
+  /**
+   * `registry` is the world's ship registry, where this hex's ships get their global ids, and
+   * `hexId` is this hex's index in the world. A standalone hex (tests) gets its own registry.
+   */
+  constructor(
+    setup: HexSetup,
+    readonly registry = new ShipRegistry(),
+    readonly hexId = 0,
+  ) {
     this.width = setup.width;
     this.height = setup.height;
     this.deployTicks = setup.deployTicks ?? Infinity;
@@ -382,10 +393,15 @@ export class HexSim {
     let w = 0;
     for (let r = 0; r < this.count; r++) {
       if (this.group[r] === group && this.team[r] === player) {
-        if (this.alive[r]) this.aliveCount[player as 0 | 1]--;
+        if (this.alive[r]) {
+          this.aliveCount[player as 0 | 1]--;
+          this.registry.release(this.gid[r]!);
+        }
         continue;
       }
       if (w !== r) {
+        this.gid[w] = this.gid[r]!;
+        if (this.alive[r]) this.registry.move(this.gid[w]!, this.hexId, w);
         this.x[w] = this.x[r]!;
         this.y[w] = this.y[r]!;
         this.vx[w] = this.vx[r]!;
@@ -432,6 +448,7 @@ export class HexSim {
     this.cls[i] = c;
     this.alive[i] = 1;
     this.group[i] = group;
+    this.gid[i] = this.registry.issue(this.hexId, i);
     this.aliveCount[team as 0 | 1]++;
   }
 
@@ -731,6 +748,7 @@ export class HexSim {
     this.alive[i] = 0;
     this.aliveCount[this.team[i] as 0 | 1]--;
     this.deaths.push(i);
+    this.registry.release(this.gid[i]!);
   }
 
   private checkEnd(): void {
