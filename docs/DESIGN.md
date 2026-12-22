@@ -63,7 +63,7 @@ A phase change is when the map changes and new threats appear. Three things happ
 
 Because several bot fleets can appear at once, a single phase may bring several battles, or none. Players know that a phase change is when to expect action, so the pacing is predictable.
 
-**Phase advance rule:** the phase advances when no ship is in a hex it occupied during the previous phase. In practice, the player must move their whole fleet. Fleets that are cut off (see [Map, territory and movement](#map-territory-and-movement)) do not count toward this rule.
+**Phase advance rule:** the phase advances when none of the player's connected ships, flagship included, is in any hex the player held when the phase began. In practice, the player must move their whole fleet into new ground; swapping fleets between hexes already held doesn't count. Fleets that are cut off (see [Map, territory and movement](#map-territory-and-movement)) do not count toward this rule. While the flagship is lost, nothing is connected and the phase can't advance.
 
 *Why this rule:* earlier versions counted a number of fleet moves, or only moves into new hexes. Both could be gamed by shuttling a few small ships back and forth. Requiring every ship to move cannot be gamed that cheaply. Known cost: it favors exploration and extermination players. Exploit and expand players with large, slow fleets will change phase less often, and so make fewer sacrifices. This is accepted for now.
 
@@ -86,7 +86,7 @@ Fleets move one adjacent hex at a time and may leave the player's connected terr
 - The map is an endless grid of procedurally generated hexes, generated from the world seed as it's explored.
 - The player can have multiple fleets in different hexes at once.
 
-**Connection:** a hex is connected if a line of occupied hexes can be drawn from it to the hex holding the player's flagship.
+**Connection:** a hex is connected if a line of occupied hexes can be drawn from it to the hex holding the player's flagship. While the flagship is lost (between its destruction and its recovery), no hex is connected.
 
 ### Moving between hexes
 
@@ -100,7 +100,7 @@ Fleets move one adjacent hex at a time and may leave the player's connected terr
 
 ### Cut-off fleets
 
-- A fleet in a hex that is not connected loses communication. The player can no longer see, control or move it until it is connected again.
+- A fleet in a hex that is not connected loses communication. The player can no longer see, control or move it until it is connected again. Orders for it (waypoints, marks, moves, recalls) are ignored.
 - It keeps doing what it was doing, following its programmed behavior.
 - It can be attacked or destroyed by events while the player cannot see it.
 - It cannot reach the player's charging docks, so its ships slowly run out of charge and die. Charge is the clock.
@@ -555,6 +555,8 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Choosing ships to move | A move names how many of each class go, or all of them; the ships nearest the facing edge go first. Moves already ordered can be recalled until the ships leave. Free until the economy exists. | Selecting individual ships. | Quick to order from the map; fleets of hundreds can't be picked ship by ship. |
 | Retreat (prototype) | A move of every ship in the hex to a neighbour, during the battle. | Undefined in code. | Retreat was always meant to be physical; this is exactly that. |
 | Hex contents in Milestone 2 | Empty space; bodies and resources arrive with the economy (Milestone 3). | Undefined. | Nothing to harvest yet. |
+| Phase advance (stricter) | The phase advances when no connected ship is in any hex held when the phase began. | No ship in a hex it held last phase (which a swap between held hexes satisfied). | Closes the swap loophole. Kept under review: see open questions. |
+| No flagship, no contact | While the flagship is lost, no hex is connected: every order to a hex is ignored and the phase can't advance. | Undefined. | Connection is measured from the flagship's hex, so without one there is nothing to measure from. |
 
 ## Open questions and benched ideas
 
@@ -562,7 +564,7 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 
 - How long a cut-off fleet survives on its own charge and resources.
 - How programmed fleet movement works: pathing hex by hex, and behavior if attacked on the way.
-- Phase rule loophole: players could swap fleets between hexes they already hold, so every ship moves but the territory doesn't change. One option is that no ship may end in any hex the player held last phase.
+- Whether to keep an exploration-based phase rule at all. The stricter rule is in place for now, but it may be replaced by one that depends on something other than exploration.
 - How to offset the phase rule's bias against Exploit and Expand players.
 - Whether players controlling the pace of phases lets cautious players avoid battles indefinitely. Resource depletion must be fast enough to keep them moving.
 - Limits on where a defeated player's flagship can recover: anywhere, or only in or next to hexes they hold.

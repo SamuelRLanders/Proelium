@@ -15,9 +15,19 @@ export type { HexCoord } from "./map";
  * that edge, whose arena starts being simulated if it wasn't. A hex with no ships left stops
  * being simulated.
  *
+ * Connection: a hex where the player has ships is connected if a chain of such hexes, each next
+ * to the last, links it to the flagship's hex. Ships in other hexes are cut off: the player can't
+ * order them (inputs and moves for their hex are ignored) and they keep doing what they were doing.
+ * While the flagship is gone, nothing is connected.
+ *
+ * Phases: the phase advances when none of the player's connected ships (flagship included) is in
+ * any hex they held when the phase began; then the hexes they hold become the new phase's. So the
+ * player has to move their whole territory on. (Bot fleets will arrive at each phase change.)
+ *
  * Deterministic like the hexes: each step applies the world's own inputs for the tick, steps
  * every hex in a fixed order (the order they started being simulated), then moves the ships that
- * left a hex into their new ones, in that same order. A replay is the setup plus `inputLog`.
+ * left a hex into their new ones, in that same order, then updates connection and the phase. A
+ * replay is the setup plus `inputLog`.
  */
 
 /** An input for one hex's arena: a hex input plus the hex it goes to. Applied at `tick`. */
@@ -93,6 +103,15 @@ export class World {
   readonly inputLog: ScheduledInput[] = [];
   /** Each player's flagship steering, kept here so it carries over when the flagship changes hex. */
   readonly steer: [[number, number], [number, number]] = [[0, 0], [0, 0]];
+  /** The current phase, from 1. */
+  phase = 1;
+  /** Tick the current phase began. */
+  phaseStartTick = 0;
+  /** The hexes the player held (with connected ships) when the current phase began. */
+  phaseHexes: HexCoord[] = [];
+
+  /** Keys of the hexes whose player ships are connected to the flagship. */
+  private connected = new Set<string>();
 
   private readonly byKey = new Map<string, HexSim>();
   /** How many times each hex has started being simulated (for its seed). */
@@ -115,6 +134,18 @@ export class World {
       placed.set(coordKey(at), entry);
     }
     for (const { at, ships } of placed.values()) this.openHex(at, this.tick, ships);
+    this.updateConnection();
+    this.phaseHexes = this.heldHexes();
+  }
+
+  /** Whether the player's ships in hex `at` are connected to the flagship (see the class comment). */
+  isConnected(at: HexCoord): boolean {
+    return this.connected.has(coordKey(at));
+  }
+
+  /** The hexes where the player has connected ships, in step order. */
+  heldHexes(): HexCoord[] {
+    return this.coords.filter((at) => this.connected.has(coordKey(at))).map((at) => ({ q: at.q, r: at.r }));
   }
 
   /** The arena of the hex at `at`, or undefined if that hex isn't simulated (no ships in it). */
@@ -151,7 +182,8 @@ export class World {
       if (input.to === "world") {
         if (this.command(input)) this.inputLog.push(input);
       } else {
-        this.hexAt(input.to)?.queue(input);
+        // Cut-off hexes take no orders.
+        if (this.isConnected(input.to)) this.hexAt(input.to)?.queue(input);
       }
     }
 
@@ -183,7 +215,39 @@ export class World {
       this.coords.splice(h, 1);
     }
 
+    this.updateConnection();
+    this.checkPhase();
     this.tick++;
+  }
+
+  /** Works out which hexes are connected: a flood fill over the player's hexes from the flagship's. */
+  private updateConnection(p: 0 | 1 = PLAYER): void {
+    const connected = new Set<string>();
+    const start = this.flagshipHex(p);
+    if (start) {
+      const queue = [this.coordOf(start)];
+      connected.add(coordKey(queue[0]!));
+      while (queue.length > 0) {
+        const at = queue.shift()!;
+        for (let k = 0; k < 6; k++) {
+          const n = neighbor(at, k);
+          const key = coordKey(n);
+          if (connected.has(key) || (this.byKey.get(key)?.aliveCount[p] ?? 0) === 0) continue;
+          connected.add(key);
+          queue.push(n);
+        }
+      }
+    }
+    this.connected = connected;
+  }
+
+  /** Advances the phase once no connected ship is left in a hex held when it began. */
+  private checkPhase(): void {
+    if (!this.flagshipHex()) return; // nothing is connected while the flagship is gone
+    for (const at of this.phaseHexes) if (this.isConnected(at)) return;
+    this.phase++;
+    this.phaseStartTick = this.tick + 1;
+    this.phaseHexes = this.heldHexes();
   }
 
   /** Applies a world command. Returns whether it changed anything (only those are logged). */
@@ -205,7 +269,7 @@ export class World {
       case "move":
         return this.move(p, c.from, c.dest, c.ships);
       case "recall": {
-        const hex = this.hexAt(c.from);
+        const hex = this.isConnected(c.from) ? this.hexAt(c.from) : undefined;
         if (!hex) return false;
         let any = false;
         for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === p && hex.sendToEdge(i, -1)) any = true;
@@ -218,7 +282,7 @@ export class World {
 
   /** Sends ships from one hex to a neighbouring one (see MoveCommand). Returns whether any were sent. */
   private move(p: 0 | 1, from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): boolean {
-    const hex = from && dest ? this.hexAt(from) : undefined;
+    const hex = from && dest && this.isConnected(from) ? this.hexAt(from) : undefined;
     const edge = hex ? edgeToward(from, dest) : -1;
     if (!hex || edge < 0) return false;
     const a = hex.arena;

@@ -113,15 +113,16 @@ function play(s: Scenario, inputs: ScheduledInput[]) {
   return { result, log: world.inputLog };
 }
 
-const ALL = "clearMark,clearWaypoint,mark,steer,waypoint";
+// The flagship was destroyed before the later orders, so nothing could take them.
+const NO_FLAGSHIP = "mark,steer,waypoint";
 const NO_CLEAR = "clearWaypoint,mark,steer,waypoint"; // the marked ship was destroyed before the clear
 const HOME_ONLY = { hexes: "0,0", visited: "0,0" };
 const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
   "default fleet, seed 1": { hash: 538348477, tick: 684, ...HOME_ONLY, alive: "0/13", applied: 7, kinds: NO_CLEAR },
-  "default fleet, seed 7": { hash: 2939275277, tick: 502, ...HOME_ONLY, alive: "20/0", applied: 7, kinds: NO_CLEAR },
+  "default fleet, seed 7": { hash: 2346148684, tick: 502, ...HOME_ONLY, alive: "20/0", applied: 6, kinds: NO_FLAGSHIP },
   "default fleet, seed 42": { hash: 1212921262, tick: 696, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
   "fighters and rammers, seed 3": { hash: 2649090336, tick: 672, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
-  "fighters and rammers, seed 99": { hash: 3286588533, tick: 535, ...HOME_ONLY, alive: "11/0", applied: 8, kinds: ALL },
+  "fighters and rammers, seed 99": { hash: 655572607, tick: 607, ...HOME_ONLY, alive: "0/3", applied: 6, kinds: NO_FLAGSHIP },
   "moves, seed 13": {
     hash: 1765858347, tick: 7200, hexes: "0,0 1,-1 0,-1 1,0", visited: "0,0 1,-1 0,-1 1,0", alive: "12/0 10/0 6/0 13/0", applied: 5, kinds: "move,steer",
   },

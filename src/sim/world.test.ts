@@ -12,6 +12,7 @@ const setup = (over: Partial<WorldSetup> = {}): WorldSetup => ({ seed: 5, radius
 /** The player's fleet at home, and a lone enemy fighter in a far hex. */
 const withFar = () => setup({ ships: [{ at: FAR, ships: [{ team: ENEMY, classId: "fighter", x: 500, y: 600 }] }] });
 
+const fighterAt = (x: number, y: number) => ({ team: PLAYER, classId: "fighter" as const, x, y });
 const waypoint = (to: HexCoord, tick: number, x: number, y: number): HexInput => ({ to, kind: "waypoint", tick, player: PLAYER, x, y });
 const steer = (tick: number, dx: number, dy: number): ScheduledInput => ({ to: "world", kind: "steer", tick, player: PLAYER, dx, dy });
 
@@ -38,11 +39,12 @@ describe("World", () => {
   });
 
   it("places extra ships in other hexes, and routes each input to the hex it's addressed to", () => {
-    const w = run(withFar(), [waypoint(HOME, 0, 100, 900), waypoint(FAR, 1, 300, 700)], 5);
-    expect(w.coords).toEqual([HOME, FAR]);
-    const home = w.hexAt(HOME)!, far = w.hexAt(FAR)!;
+    const s = setup({ ships: [{ at: EAST, ships: [fighterAt(500, 600)] }] });
+    const w = run(s, [waypoint(HOME, 0, 100, 900), waypoint(EAST, 1, 300, 700)], 5);
+    expect(w.coords).toEqual([HOME, EAST]);
+    const home = w.hexAt(HOME)!, east = w.hexAt(EAST)!;
     expect([home.waypointX[PLAYER], home.waypointY[PLAYER]]).toEqual([100, 900]);
-    expect([far.waypointX[PLAYER], far.waypointY[PLAYER]]).toEqual([300, 700]);
+    expect([east.waypointX[PLAYER], east.waypointY[PLAYER]]).toEqual([300, 700]);
     expect(w.inputLog).toHaveLength(2);
     for (const h of w.hexes) expect(h.tick).toBe(5);
   });
@@ -164,6 +166,75 @@ describe("World", () => {
         { to: "world", kind: "recall", tick: 0, player: PLAYER, from: HOME }, // nothing to recall
       ], 5);
       expect(w.inputLog).toEqual([]);
+    });
+  });
+
+  describe("connection", () => {
+    it("connects hexes next to each other back to the flagship, and cuts off the rest", () => {
+      const s = setup({
+        ships: [
+          { at: EAST, ships: [fighterAt(500, 600)] },
+          { at: { q: 2, r: 0 }, ships: [fighterAt(500, 600)] }, // linked through EAST
+          { at: { q: -2, r: 0 }, ships: [fighterAt(500, 600)] }, // nothing in between
+          { at: FAR, ships: [{ team: ENEMY, classId: "fighter", x: 500, y: 600 }] },
+        ],
+      });
+      const w = new World(s);
+      expect(w.heldHexes()).toEqual([HOME, EAST, { q: 2, r: 0 }]);
+      expect(w.isConnected({ q: -2, r: 0 })).toBe(false);
+      expect(w.isConnected(FAR)).toBe(false);
+      // A cut-off hex takes no orders.
+      w.queue(waypoint({ q: -2, r: 0 }, 0, 100, 100));
+      w.queue({ to: "world", kind: "move", tick: 0, player: PLAYER, from: { q: -2, r: 0 }, dest: { q: -1, r: 0 }, ships: null });
+      w.step();
+      expect(w.inputLog).toEqual([]);
+    });
+
+    it("cuts off the fleet when the flagship flies two hexes away, and reconnects it when it comes back", () => {
+      const w = run(setup(), [steer(0, 1, 0)], 0);
+      flyTo(w, EAST);
+      expect(w.isConnected(HOME)).toBe(true);
+      flyTo(w, { q: 2, r: 0 });
+      expect(w.isConnected(HOME)).toBe(false);
+      w.queue(steer(w.tick, -1, 0));
+      flyTo(w, EAST);
+      expect(w.isConnected(HOME)).toBe(true);
+    });
+  });
+
+  describe("phases", () => {
+    it("advances once the whole fleet has left the hexes it held when the phase began", () => {
+      const w = run(setup(), [{ to: "world", kind: "move", tick: 0, player: PLAYER, from: HOME, dest: EAST, ships: null }], 30 * 10);
+      expect(w.phase).toBe(1); // the flagship is still at home
+      expect(w.phaseHexes).toEqual([HOME]);
+      w.queue(steer(w.tick, 1, 0));
+      flyTo(w, EAST);
+      expect(w.phase).toBe(2);
+      expect(w.phaseHexes).toEqual([EAST]);
+      expect(w.phaseStartTick).toBe(w.tick);
+    });
+
+    it("doesn't count fleets swapping hexes the player already held", () => {
+      const s = setup({ ships: [{ at: EAST, ships: Array.from({ length: 5 }, (_, k) => fighterAt(400 + k * 30, 600)) }] });
+      const swap: ScheduledInput[] = [
+        { to: "world", kind: "move", tick: 0, player: PLAYER, from: HOME, dest: EAST, ships: null },
+        { to: "world", kind: "move", tick: 0, player: PLAYER, from: EAST, dest: HOME, ships: null },
+      ];
+      const w = run(s, swap, 30 * 15);
+      expect(w.hexAt(EAST)!.aliveCount[PLAYER]).toBe(40);
+      expect(w.phase).toBe(1);
+    });
+
+    it("doesn't count ships that are cut off", () => {
+      // Leave 5 fighters at home, take the rest two hexes away: home is cut off, so the phase advances.
+      const w = run(setup(), [{ to: "world", kind: "move", tick: 0, player: PLAYER, from: HOME, dest: EAST, ships: { fighter: 25, rammer: 10 } }], 30 * 10);
+      w.queue({ to: "world", kind: "move", tick: w.tick, player: PLAYER, from: EAST, dest: { q: 2, r: 0 }, ships: null });
+      w.queue(steer(w.tick, 1, 0));
+      flyTo(w, { q: 2, r: 0 }, 1200);
+      for (let t = 0; t < 30 * 10; t++) w.step();
+      expect(w.hexAt(HOME)!.aliveCount[PLAYER]).toBe(5);
+      expect(w.isConnected(HOME)).toBe(false);
+      expect(w.phase).toBe(2);
     });
   });
 

@@ -65,8 +65,9 @@ The big structural step: many hexes, an event-driven world sim, and the phase rh
 - [ ] `WorldSim`, event-driven: it acts only when something happens (ships crossed an edge, battle ended, phase check passed). It shares one global tick with every hex.
 - [x] One `HexSim` per occupied hex, all stepped in a fixed order in the single worker, all at full fidelity. A hex starts being simulated when ships enter it and stops when it's empty; ships keep their global ids across hexes, and slots are reused.
 - [x] Physical moves: select ships and pick an adjacent hex; the selected ships fly to the facing edge, and each one transfers to the neighbour's arena as it crosses, entering at the matching edge. Moves can be recalled before ships leave. The flagship isn't ordered: it's flown across. Costs wait for the economy (Milestone 3). Retreat is a move of every ship in the hex.
-- [ ] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put).
-- [ ] Phase advance rule (no ship in a hex it held last phase); at each phase change, place a simple set of bot fleets nearby.
+- [x] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put). With no flagship, nothing is connected.
+- [x] Phase advance rule, the stricter form: no connected ship in any hex held when the phase began.
+- [ ] At each phase change, place a simple set of bot fleets nearby. *Deferred: bots are out of play while the map system is judged; the code is in [src/sim/bots.ts](../src/sim/bots.ts).*
 - [ ] Battles in other hexes keep running; the player gets a warning and can fly there.
 - [ ] Battle outcomes: the winner holds the hex and takes what the loser had there. Retreat by flying out. After a loss, the player chooses where the flagship recovers.
 - [ ] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; the worker sends summaries for the rest.
