@@ -1,0 +1,145 @@
+# Proelium implementation roadmap
+
+Last updated: 2026-12-21
+
+How we get from the current code (the old battle prototype) to the game in [DESIGN.md](DESIGN.md). Technical architecture is in [CLAUDE.md](../CLAUDE.md). Update this file as milestones finish or the order changes: tick off items, note what moved and why, and bump the date.
+
+## Principles
+
+- **Playable after every milestone.** Each one ends with something you can play and judge, not with infrastructure alone.
+- **Test the riskiest ideas first.** The real-time + phases loop and the "move the whole fleet" pacing are the biggest unknowns, so they come before the progression systems that sit on top of them.
+- **Every milestone has a question.** If the answer is "no, this isn't fun", change the design (and DESIGN.md) before building the next layer on it.
+- **Determinism throughout.** Every new system goes through tick-scheduled inputs and the seeded RNG, with tests that replay a run and compare state.
+- **Defaults are programs from day one.** Ship behaviors are written as data-driven rule lists inside the sim from the start, even before there's an editor. Then Milestone 6 is mostly UI, not a rewrite.
+- **Browser until there's a reason not to.** Desktop packaging is its own track (see below), not a milestone that blocks the game.
+
+## Where we start
+
+Already built and worth keeping:
+
+- A deterministic battle sim ([src/sim/battle.ts](../src/sim/battle.ts)): struct-of-arrays, uniform grid, lasers, missiles, rams, debris, tick-scheduled inputs, replays.
+- A Web Worker host, an interpolating Pixi renderer with a camera, minimap and starfield, a terminal-style React UI, and hex math ([src/base/baseLayout.ts](../src/base/baseLayout.ts)).
+
+From the old design, to be replaced along the way: the deploy-then-battle flow, the 200-point fleet and fleet editor, the old ship classes, and the home star system with buildings.
+
+---
+
+## Milestone 0: Groundwork
+
+Small and mostly invisible. Prepares the code for everything after it.
+
+- [ ] Commit the redesign docs.
+- [ ] Rename the battle sim's concepts toward a hex arena (`Battle` → `HexSim`), with no change in behavior. Existing tests keep passing.
+- [ ] Add global ship ids: a registry mapping a permanent id to (hex, slot), so a ship keeps its identity when it changes hex. Ship programs, squadrons and upgrades will hang off this id.
+- [ ] Generalize the input format so each input targets either the world or a specific hex.
+- [ ] Remove the current debris mechanic (chunks, shot blocking, sidestepping, debris avoidance, and its renderer sprites and events). It isn't in the new design. It could return later as hex terrain.
+
+**Done when:** the current battle still plays identically, but on the new structure.
+
+## Milestone 1: One hex, a flagship and a living fleet
+
+The first taste of the new game: inside one hex, flying the flagship with a fleet around you.
+
+- [ ] Hexagonal arena with six edges (replacing the rectangle), sized so crossing it takes meaningful time.
+- [ ] The flagship: flown by the player (keyboard, gamepad later), camera follows it, needs no charge. Steering is recorded as changes in direction scheduled for a tick, so replays still work.
+- [ ] Default behaviors as rule lists: follow the flagship, guard the center, patrol the edge, attack enemies in sight.
+- [ ] Flagship powers: assign a target to an enemy ship; one special weapon.
+- [ ] Start the new roster: Flagship, Fighter and Rammer, replacing the old classes (stats are first guesses).
+- [ ] A bot fleet enters the hex and fights. Battle ends when one side has no ships.
+- [ ] Global pause.
+- [ ] Remove the deploy phase. Ships exist in the hex from the start.
+
+**Question:** is flying a flagship among a semi-autonomous fleet fun, and do battles still read clearly with the camera following the flagship?
+
+## Milestone 2: The world: a hex map, moves and phases
+
+The big structural step: many hexes, an event-driven world sim, and the phase rhythm.
+
+- [ ] Seeded procedural hex map (axial coordinates; the hex math already exists).
+- [ ] `WorldSim`, event-driven: it acts only when something happens (ships crossed an edge, battle ended, phase check passed). It shares one global tick with every hex.
+- [ ] One `HexSim` per occupied hex, all stepped in a fixed order in the single worker, all at full fidelity.
+- [ ] Physical moves: from the flagship interface, select ships and pick an adjacent hex; the cost is paid up front and never refunded; the selected ships (the flagship only if selected) fly to the facing edge; each ship transfers to the neighbor's arena as it crosses and enters at the matching edge.
+- [ ] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put).
+- [ ] Phase advance rule (no ship in a hex it held last phase); at each phase change, place a simple set of bot fleets nearby.
+- [ ] Battles in other hexes keep running; the player gets a warning and can fly there.
+- [ ] Battle outcomes: the winner holds the hex and takes what the loser had there. Retreat by flying out. After a loss, the player chooses where the flagship recovers.
+- [ ] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; the worker sends summaries for the rest.
+- [ ] Replace the home star system screen with the map. Remove the legacy base and fleet editor.
+
+**Question:** does the phase rhythm work? Moving the whole fleet, new bots arriving, choosing where to go next.
+
+## Milestone 3: Charge and the core economy
+
+The nomadic loop: harvest, build, run dry, move on.
+
+- [ ] Charge on every ship except the flagship; charging docks with a hard cap per hex; depletion damage; faster drain in battle.
+- [ ] Cut-off fleets now run down their charge, which makes them a clock.
+- [ ] Celestial bodies in hexes (planets with material mixes, stars), which deplete over time.
+- [ ] Material harvester, material depot, basic refinery (raw mix → one chosen category), solar harvester and solar depot.
+- [ ] Five material categories with their behaviors: volatile depots explode when hit, radioactives decay, biomass grows in charged containment, exotics reduce drain.
+- [ ] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.
+- [ ] Building ships for materials + energy; a new ship appears where there's room near the flagship. Move costs scaled by fleet size, paid when the move is ordered.
+- [ ] **Saving and loading:** a `SaveStore` interface (IndexedDB in the browser), a versioned save format, and export/import to a file. An endless game needs this before longer playtests.
+- [ ] **Performance check:** profile many busy hexes at once. Decide whether quiet hexes need the formula-based economy yet (see below).
+
+**Question:** does depletion push the player onward at the right pace? Does the economy feel like choices, not chores?
+
+## Milestone 4: Exploration and a living map
+
+Making the choice of where to go next interesting.
+
+- [ ] Fog of war; satellites scout nearby hexes, giving partial information.
+- [ ] Space morphs at each phase change, only on unoccupied hexes: removing and creating things, adding and removing bot fleets.
+- [ ] Relics, oddities, black holes (hazard for now).
+- [ ] Timed events: solar storms, passing rare-mineral asteroids.
+- [ ] Bot personalities: fight-seeking or avoiding, aggressiveness, weighted re-attacks.
+- [ ] Information: gained from enemy flagship kills and relics, held as a single player total.
+
+**Question:** do players weigh hexes against each other, and does the morph gamble feel exciting rather than punishing?
+
+## Milestone 5: Progression and identity
+
+The systems that make a run yours.
+
+- [ ] Research at the flagship: upgrades cost information plus the ship's energy form.
+- [ ] Blueprints: new ship types unlocked by destroying them in the wild. Add the rest of the roster (camouflage, suicide bomber, stationary cannon, shield ship, supply ship, repair ship).
+- [ ] Monument ships, sacrifices sorted by X, and streaks (rising perks, softened breaks).
+- [ ] Exotics powering monuments to improve morphs.
+- [ ] Energy tier ladder: fission, then fusion, then gravitational and quantum; each unlocked by mass-producing the previous one.
+- [ ] Prestige.
+
+**Question:** do players develop distinct playstyles? Does each X feel rewarding on its own but incomplete alone?
+
+## Milestone 6: Ship programming
+
+Opening up the rule system that has driven defaults since Milestone 1.
+
+- [ ] A terminal at the flagship for editing if-then priority rules (gambit-style) per ship type and squadron.
+- [ ] Squadrons as separate networks, with coordination overhead scaling charge drain.
+- [ ] Logistics programs (harvesters to the right depots, supply ships), lost-contact behavior, retreat readiness.
+- [ ] Programmed fleet movement across several hexes (design still open).
+
+**Question:** can non-programmers play well on defaults, while programmers find real depth?
+
+## Milestone 7: Long-term pull and polish
+
+- [ ] Long-term single-player goals (growing bot threats, prestige tiers, rare deep-save blueprints).
+- [ ] Balance and tuning passes; phase summaries and blueprint celebrations if they earn their place.
+- [ ] Lore, if it stays.
+- [ ] Onboarding and tutorial.
+
+## Later
+
+- **PvP:** after the design exists. Determinism keeps lockstep (live matches) and server verification (async attacks) both possible.
+- **Benched ideas** from DESIGN.md, when they earn their place.
+
+---
+
+## Separate tracks
+
+These don't block milestones. Pick them up when their trigger arrives.
+
+- **Formula-based simulation for quiet hexes.** Trigger: profiling shows CPU pressure. Hexes with no enemies switch from the full sim to rate formulas for harvesting, refining and charge, and back to the full sim when anything interesting happens. Battles always use the full sim. The switch must depend only on sim state, never on what the player is looking at.
+- **Multiple workers.** Trigger: one thread can't keep up. Give each hex its own RNG stream and apply cross-hex effects at tick boundaries in a fixed order, so results stay deterministic.
+- **Desktop and Steam.** Trigger: a slice with footage worth showing (likely during Milestones 3 or 4). Electron wrapper, Steamworks integration, a Steam store page to start collecting wishlists, file-based saves behind the same `SaveStore` interface. Keep a web demo.
+- **Native sim (Rust).** Trigger: profiling shows TypeScript is the bottleneck even with the above.
