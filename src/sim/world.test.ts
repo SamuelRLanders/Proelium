@@ -6,13 +6,11 @@ import { World, type HexInput, type WorldSetup } from "./world";
 const A = { q: 0, r: 0 };
 const B = { q: 1, r: -1 };
 
-const hexSetup = (seed: number): HexSetup => ({ seed, width: 1200, height: 800, deployTicks: 30, playerFleet: defaultFleet() });
-const twoHexes = (): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2) }] });
+const hexSetup = (seed: number, playerFleet = defaultFleet()): HexSetup => ({ seed, radius: 1500, playerFleet });
+const twoHexes = (bFleet = defaultFleet()): WorldSetup => ({ hexes: [{ at: A, setup: hexSetup(1) }, { at: B, setup: hexSetup(2, bFleet) }] });
 
-/** A few fighters placed in hex `to`. */
-function spawns(to: { q: number; r: number }, x: number): HexInput[] {
-  return [0, 1, 2].map((k) => ({ to, tick: k, player: PLAYER, classId: "fighter", x, y: 100 + k * 60 }));
-}
+/** A target point for hex `to`. */
+const target = (to: { q: number; r: number }, tick: number, x: number, y: number): HexInput => ({ to, kind: "target", tick, player: PLAYER, x, y });
 
 function run(setup: WorldSetup, inputs: HexInput[], ticks: number): World {
   const w = new World(setup);
@@ -23,32 +21,30 @@ function run(setup: WorldSetup, inputs: HexInput[], ticks: number): World {
 
 describe("World", () => {
   it("routes each input to the hex it's addressed to", () => {
-    const w = run(twoHexes(), [...spawns(A, 100), ...spawns(B, 900)], 5);
+    const w = run(twoHexes(), [target(A, 0, 100, 900), target(B, 1, 1200, 700)], 5);
     const a = w.hexes[0]!, b = w.hexes[1]!;
     expect(w.hexAt(A)).toBe(a);
     expect(w.hexAt(B)).toBe(b);
-    expect(a.count).toBe(3);
-    expect(b.count).toBe(3);
-    expect(Array.from(a.x.subarray(0, 3))).toEqual([100, 100, 100]);
-    expect(Array.from(b.x.subarray(0, 3))).toEqual([900, 900, 900]);
-    expect(w.inputLog).toHaveLength(6);
+    expect([a.targetX[PLAYER], a.targetY[PLAYER]]).toEqual([100, 900]);
+    expect([b.targetX[PLAYER], b.targetY[PLAYER]]).toEqual([1200, 700]);
+    expect(w.inputLog).toHaveLength(2);
   });
 
   it("drops inputs for a hex that isn't simulated", () => {
-    const w = run(twoHexes(), spawns({ q: 5, r: 5 }, 100), 5);
-    expect(w.hexes.every((h) => h.count === 0)).toBe(true);
+    const w = run(twoHexes(), [target({ q: 5, r: 5 }, 0, 100, 100)], 5);
+    expect(w.hexes.every((h) => !h.hasTarget[PLAYER])).toBe(true);
     expect(w.inputLog).toHaveLength(0);
   });
 
   it("keeps every hex on the global tick, even after its battle ends", () => {
-    const w = run(twoHexes(), spawns(A, 100), 200);
+    const w = run(twoHexes(emptyFleet()), [], 200);
     expect(w.tick).toBe(200);
     for (const h of w.hexes) expect(h.tick).toBe(200);
-    expect(w.hexes[1]!.phase).toBe("over"); // nobody placed anything in B
+    expect(w.hexes[1]!.phase).toBe("over"); // nothing to defend B with
   });
 
   it("gives ships in different hexes different global ids", () => {
-    const w = run(twoHexes(), [...spawns(A, 100), ...spawns(B, 900)], 40);
+    const w = run(twoHexes(), [], 200);
     const ids = w.hexes.flatMap((h) => Array.from(h.gid.subarray(0, h.count)));
     expect(new Set(ids).size).toBe(ids.length);
     w.hexes.forEach((h, hexId) => {
@@ -61,21 +57,21 @@ describe("World", () => {
 
   it("replays exactly from the setup and its input log", () => {
     const inputs: HexInput[] = [
-      ...spawns(A, 100),
-      ...spawns(B, 300),
-      { to: B, kind: "target", tick: 35, player: PLAYER, x: 600, y: 400 },
-      { to: A, kind: "target", tick: 5, player: PLAYER, x: 600, y: 400 }, // ignored: still deploying
+      target(A, 10, 300, 1500),
+      target(B, 30, 2000, 1500),
+      { to: B, kind: "clearTarget", tick: 200, player: PLAYER },
+      { to: A, kind: "clearTarget", tick: 5, player: PLAYER }, // ignored: no target yet
     ];
-    const a = run(twoHexes(), inputs, 400);
-    const b = run(twoHexes(), a.inputLog as HexInput[], 400);
-    expect(a.inputLog.map((i) => i.kind ?? "spawn")).toEqual(["spawn", "spawn", "spawn", "spawn", "spawn", "spawn", "target"]);
+    const a = run(twoHexes(), inputs, 600);
+    const b = run(twoHexes(), a.inputLog as HexInput[], 600);
+    expect(a.inputLog.map((i) => i.kind)).toEqual(["target", "target", "clearTarget"]);
     expect(b.hexes.map(stateHash)).toEqual(a.hexes.map(stateHash));
   });
 
   it("rejects inputs for past ticks and duplicate hexes", () => {
     const w = run(twoHexes(), [], 3);
-    expect(() => w.queue({ to: A, tick: 2, player: PLAYER, classId: "fighter", x: 0, y: 0 })).toThrow();
-    const dup = { seed: 1, width: 100, height: 100, playerFleet: emptyFleet() };
+    expect(() => w.queue(target(A, 2, 0, 0))).toThrow();
+    const dup = { seed: 1, radius: 100, playerFleet: emptyFleet() };
     expect(() => new World({ hexes: [{ at: A, setup: dup }, { at: { ...A }, setup: dup }] })).toThrow();
   });
 });

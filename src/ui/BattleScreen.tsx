@@ -3,11 +3,10 @@ import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER, type Phase } from "../sim/hexSim";
 import type { WorldSetup } from "../sim/world";
 import { TICK_RATE } from "../sim/constants";
+import { SQRT3 } from "../sim/arena";
 import { fleetCost, type Fleet } from "../sim/fleet";
-import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClasses";
 import { BattleClient } from "../worker/battleClient";
 import type { Frame } from "../worker/protocol";
-import { ShipGlyph } from "./ShipGlyph";
 import { Comment, TerminalDialog } from "./TerminalDialog";
 
 type Props = {
@@ -43,21 +42,13 @@ interface Hud {
   yielded: number;
   /** Whole seconds the battle lasted (only filled in once it's over). */
   elapsed: number;
-  /** Groups still available to place, after placements not yet confirmed by the sim. */
-  available: Fleet;
   alive: [number, number];
   hasTarget: boolean;
 }
 
-/** What a press on the battlefield does: place a ship class, remove placed groups, or (null) pan / set the target. */
-type Tool = ShipClassId | "remove" | null;
+/** Arena size: centre to vertex, in world units (ships are ~5-30 units long). */
+const ARENA_RADIUS = 3000;
 
-/** Battlefield size in world units (ships are ~5-30 units long). */
-const BATTLE_WIDTH = 7200;
-const BATTLE_HEIGHT = 4500;
-
-/** The remove tool picks groups within this many screen pixels of the pointer. */
-const REMOVE_RADIUS_PX = 16;
 /** A press that moves less than this (screen px) is a click, not a pan. */
 const CLICK_SLOP_PX = 6;
 
@@ -73,33 +64,22 @@ const PAN_KEYS: Record<string, string> = {
 function makeSetup(fleet: Fleet): WorldSetup {
   const setup = {
     seed: crypto.getRandomValues(new Uint32Array(1))[0]!,
-    width: BATTLE_WIDTH,
-    height: BATTLE_HEIGHT,
-    // No deployTicks: deployment lasts until the player readies up.
+    radius: ARENA_RADIUS,
     playerFleet: fleet,
   };
   return { hexes: [{ at: { q: 0, r: 0 }, setup }] };
 }
 
-function toHud(frame: Frame, pending: readonly { classId: ShipClassId }[]): Hud {
-  const available = { ...frame.stock };
-  for (const p of pending) available[p.classId] = Math.max(0, available[p.classId] - 1);
+function toHud(frame: Frame): Hud {
   const over = frame.phase === "over";
   return {
     phase: frame.phase,
     winner: frame.winner,
     yielded: frame.yielded,
     elapsed: over && frame.battleStartTick >= 0 ? Math.floor((frame.tick - frame.battleStartTick) / TICK_RATE) : 0,
-    available,
     alive: frame.aliveCount,
     hasTarget: frame.target !== null,
   };
-}
-
-/** Distance between ships laid down by dragging, in world units: about one ship width plus a gap. */
-function dragSpacing(id: ShipClassId): number {
-  const c = SHIP_CLASSES[id];
-  return c.groupSize > 1 ? 16 : c.radius * 2 + 8;
 }
 
 function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
@@ -108,7 +88,6 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.winner === b.winner &&
     a.elapsed === b.elapsed &&
     a.hasTarget === b.hasTarget &&
-    SHIP_CLASS_IDS.every((id) => a.available[id] === b.available[id]) &&
     (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1]))
   );
 }
@@ -132,30 +111,19 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   const rendererRef = useRef<BattleRenderer | null>(null);
   const clientRef = useRef<BattleClient | null>(null);
   const frameRef = useRef<Frame | null>(null);
-  const pendingRef = useRef<{ seq: number; classId: ShipClassId }[]>([]);
   const hudRef = useRef<Hud | null>(null);
   const hudAtRef = useRef(0);
   const speedRef = useRef(speed);
   const [hud, setHudState] = useState<Hud | null>(null);
-  const [tool, setTool] = useState<Tool>(null);
-  /** Ship classes in the fleet this battle started with: the only ones the picker offers (keys 1..n). */
-  const [fleetClasses] = useState(() => SHIP_CLASS_IDS.filter((id) => fleet[id] > 0));
   /** The yield confirmation is open. */
   const [confirmYield, setConfirmYield] = useState(false);
-  /** Seq of a ready request in flight: the button hides until the sim starts the battle (or rejects it). */
-  const [readySeq, setReadySeq] = useState(0);
-  const readySeqRef = useRef(0);
 
   /** Pointers currently down on the battlefield, in host pixels (two of them = pinch). */
   const pointersRef = useRef(new Map<number, Point>());
   /** What the current press is doing. */
-  const gestureRef = useRef<"place" | "remove" | "pan" | "pinch" | null>(null);
+  const gestureRef = useRef<"pan" | "pinch" | null>(null);
   /** Where a pan press started, and whether it has moved far enough to stop counting as a click. */
   const pressRef = useRef<{ start: Point; moved: boolean } | null>(null);
-  /** Active drag placement: the class being placed and where the last ship went (world units). */
-  const dragRef = useRef<{ classId: ShipClassId; x: number; y: number } | null>(null);
-  /** Active drag removal: where the last remove request went (world units). */
-  const eraseRef = useRef<Point | null>(null);
   const pinchRef = useRef<{ dist: number; mid: Point } | null>(null);
 
   const setHud = useCallback((next: Hud) => {
@@ -179,13 +147,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
       client = new BattleClient(makeSetup(fleet), (frame) => {
         frameRef.current = frame;
         r.setFrame(frame);
-        pendingRef.current = pendingRef.current.filter((p) => p.seq > frame.lastSeq);
-        // The sim got the ready request but is still deploying: it was turned down.
-        if (readySeqRef.current && frame.lastSeq >= readySeqRef.current && frame.phase === "deploy") {
-          readySeqRef.current = 0;
-          setReadySeq(0);
-        }
-        const next = toHud(frame, pendingRef.current);
+        const next = toHud(frame);
         const prev = hudRef.current;
         // Ship counts change constantly in battle: refresh them at most 4x a second.
         if (!prev || !sameHud(prev, next, true) || (!sameHud(prev, next, false) && performance.now() - hudAtRef.current > 250)) {
@@ -222,89 +184,34 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     clientRef.current?.setSpeed(SPEEDS[speed]!);
   }, [speed]);
 
-  const deploying = hud?.phase === "deploy";
+  const approaching = hud?.phase === "approach";
   const over = hud?.phase === "over";
-  const canPlace = (id: ShipClassId) => !!hud && !over && hud.available[id] > 0;
-  const shipsLeft = hud ? SHIP_CLASS_IDS.reduce((n, id) => n + hud.available[id], 0) : 0;
-  const canRemove = deploying && hud.alive[PLAYER] > 0;
-  const showPicker = !!hud && !over && (shipsLeft > 0 || deploying);
-
-  const select = useCallback((next: Tool) => {
-    setTool(next);
-    if (next === null || next === "remove") rendererRef.current?.setGhost(null);
-    if (next !== "remove") rendererRef.current?.setEraser(null);
-  }, []);
-
-  /** Places one group. Returns false when that class is used up (or the battle is over). */
-  const placeAt = (classId: ShipClassId, x: number, y: number): boolean => {
-    const client = clientRef.current, frame = frameRef.current;
-    if (!client || !frame || frame.phase === "over") return false;
-    if (toHud(frame, pendingRef.current).available[classId] <= 0) return false;
-    pendingRef.current.push({ seq: client.place(classId, x, y), classId });
-    const next = toHud(frame, pendingRef.current);
-    setHud(next);
-    if (next.available[classId] > 0) return true;
-    select(null); // used up: pick another type
-    return false;
-  };
-
-  /** Asks the sim to take back the group under world point p. */
-  const removeAt = (p: Point) => {
-    const r = rendererRef.current;
-    if (r) clientRef.current?.remove(p.x, p.y, REMOVE_RADIUS_PX / r.zoom);
-  };
 
   const startPinch = () => {
     const [a, b] = [...pointersRef.current.values()];
     if (!a || !b) return;
     gestureRef.current = "pinch";
-    dragRef.current = null;
-    eraseRef.current = null;
     pressRef.current = null;
     pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
 
-  // With a ship selected: click places one group, holding and dragging keeps placing along the path.
-  // With the remove tool: click or drag over placed groups to take them back.
-  // Otherwise (or with the right/middle mouse button): drag moves the map, and in battle a click
-  // sets the target point. Two fingers pinch-zoom.
+  // Drag (or the right/middle mouse button) moves the map; a click sets the target point. Two
+  // fingers pinch-zoom.
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    const r = rendererRef.current;
-    if (!r) return;
+    if (!rendererRef.current) return;
     const s = local(e, e.currentTarget);
     pointersRef.current.set(e.pointerId, s);
     e.currentTarget.setPointerCapture(e.pointerId);
-
     if (pointersRef.current.size >= 2) return startPinch();
-
     const panButton = e.pointerType === "mouse" && e.button !== 0;
-    const p = r.screenToWorld(s.x, s.y);
-    if (tool === "remove" && !panButton) {
-      gestureRef.current = "remove";
-      eraseRef.current = p;
-      if (p) removeAt(p);
-    } else if (tool && tool !== "remove" && !panButton) {
-      if (p && placeAt(tool, p.x, p.y)) {
-        gestureRef.current = "place";
-        dragRef.current = { classId: tool, x: p.x, y: p.y };
-      } else {
-        gestureRef.current = null;
-      }
-    } else {
-      gestureRef.current = "pan";
-      pressRef.current = panButton ? null : { start: s, moved: false };
-    }
+    gestureRef.current = "pan";
+    pressRef.current = panButton ? null : { start: s, moved: false };
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const r = rendererRef.current;
     if (!r) return;
     const s = local(e, e.currentTarget);
-    if (e.pointerType === "mouse") {
-      r.setGhost(tool && tool !== "remove" ? tool : null, s.x, s.y);
-      if (tool === "remove") r.setEraser(s.x, s.y, REMOVE_RADIUS_PX);
-    }
-
     const prev = pointersRef.current.get(e.pointerId);
     if (!prev) return;
     pointersRef.current.set(e.pointerId, s);
@@ -332,58 +239,23 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         pinchRef.current = { dist, mid };
         break;
       }
-      case "place": {
-        const drag = dragRef.current;
-        const p = drag && r.screenToWorld(s.x, s.y);
-        if (!drag || !p) break;
-        // Fill the path from the last ship to the pointer at even spacing, so fast drags leave no gaps.
-        const step = dragSpacing(drag.classId);
-        for (;;) {
-          const dx = p.x - drag.x, dy = p.y - drag.y;
-          const d = Math.sqrt(dx * dx + dy * dy);
-          if (d < step) break;
-          drag.x += (dx / d) * step;
-          drag.y += (dy / d) * step;
-          if (!placeAt(drag.classId, drag.x, drag.y)) {
-            dragRef.current = null;
-            gestureRef.current = null;
-            break;
-          }
-        }
-        break;
-      }
-      case "remove": {
-        const p = r.screenToWorld(s.x, s.y);
-        if (!p) break;
-        // Sweep the path at steps of the pick radius, so a quick drag doesn't skip groups.
-        const last = eraseRef.current ?? p;
-        const step = (REMOVE_RADIUS_PX * 0.75) / r.zoom;
-        const d = Math.hypot(p.x - last.x, p.y - last.y);
-        if (eraseRef.current && d < step) break;
-        const n = Math.max(1, Math.ceil(d / step));
-        for (let k = 1; k <= n; k++) removeAt({ x: last.x + ((p.x - last.x) * k) / n, y: last.y + ((p.y - last.y) * k) / n });
-        eraseRef.current = p;
-        break;
-      }
     }
   };
 
   const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
     const wasPress = pointersRef.current.size === 1 && gestureRef.current === "pan" && pressRef.current && !pressRef.current.moved;
     pointersRef.current.delete(e.pointerId);
-    if (wasPress && e.type === "pointerup" && frameRef.current?.phase === "battle") {
-      // A click (not a drag) during battle sends the fleet there.
+    if (wasPress && e.type === "pointerup" && frameRef.current && frameRef.current.phase !== "over") {
+      // A click (not a drag) sends the fleet there.
       const s = local(e, e.currentTarget);
       const p = rendererRef.current?.screenToWorld(s.x, s.y);
       if (p) clientRef.current?.setTarget(p);
     }
     if (pointersRef.current.size === 1 && gestureRef.current === "pinch") {
-      gestureRef.current = tool ? null : "pan"; // lifting one finger of a pinch keeps panning
+      gestureRef.current = "pan"; // lifting one finger of a pinch keeps panning
       pressRef.current = null;
     } else if (pointersRef.current.size === 0) {
       gestureRef.current = null;
-      dragRef.current = null;
-      eraseRef.current = null;
       pressRef.current = null;
     }
   };
@@ -397,23 +269,15 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     if (r && p) r.centerOn(p.x, p.y);
   };
 
-  // Keyboard: 1-6 pick a ship type, X the remove tool, Escape clears the tool, WASD / arrows move the map.
+  // Keyboard: WASD / arrows move the map.
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return; // the speed slider has its own arrow keys
       const dir = PAN_KEYS[e.key.toLowerCase()];
       if (dir) {
         e.preventDefault();
-        return rendererRef.current?.setKeyHeld(dir, true);
+        rendererRef.current?.setKeyHeld(dir, true);
       }
-      if (e.key === "Escape") return select(null);
-      const h = hudRef.current;
-      if (e.key.toLowerCase() === "x") {
-        if (h?.phase === "deploy" && h.alive[PLAYER] > 0) select("remove");
-        return;
-      }
-      const id = fleetClasses[Number(e.key) - 1];
-      if (id && h && h.phase !== "over" && h.available[id] > 0) select(id);
     };
     const onUp = (e: KeyboardEvent) => {
       const dir = PAN_KEYS[e.key.toLowerCase()];
@@ -430,27 +294,13 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [select, fleetClasses]);
+  }, []);
 
   // The battle ended while the yield confirmation was open: nothing left to yield.
   useEffect(() => {
     if (over) setConfirmYield(false);
   }, [over]);
 
-  // Drop tools that no longer apply: everything once it's over, removal once the battle starts
-  // or nothing is left on the board.
-  useEffect(() => {
-    if (over || (tool === "remove" && !canRemove)) select(null);
-  }, [over, tool, canRemove, select]);
-
-  const allPlaced = shipsLeft === 0;
-  const canReady = deploying && readySeq === 0 && allPlaced && hud.alive[PLAYER] > 0;
-  const ready = () => {
-    const seq = clientRef.current?.ready() ?? 0;
-    readySeqRef.current = seq;
-    setReadySeq(seq);
-    select(null);
-  };
   const fleetEmpty = fleetCost(fleet) === 0;
 
   return (
@@ -462,10 +312,6 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
-        onPointerLeave={() => {
-          rendererRef.current?.setGhost(null);
-          rendererRef.current?.setEraser(null);
-        }}
         onContextMenu={(e) => e.preventDefault()}
       />
 
@@ -475,31 +321,13 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
 
       {hud && (
         <div className="battle-clock">
-          <span className="battle-phase"># {deploying ? "deploy" : over ? "ended" : "battle"}</span>
+          <span className="battle-phase"># {approaching ? "inbound" : over ? "ended" : "battle"}</span>
           <span className="battle-counts" aria-live="off">
             <span className="count-you">{hud.alive[PLAYER]}</span>
             <span className="count-sep">vs</span>
-            <span className="count-enemy">{deploying ? "?" : hud.alive[ENEMY]}</span>
+            <span className="count-enemy">{approaching ? "?" : hud.alive[ENEMY]}</span>
           </span>
-          {deploying && !fleetEmpty && (
-            <div className="battle-action">
-              {readySeq !== 0 ? (
-                <span className="battle-note">// starting…</span>
-              ) : (
-                <button
-                  type="button"
-                  className="code-btn"
-                  onClick={ready}
-                  disabled={!canReady}
-                  title={canReady ? "Start the battle" : "Place every ship first"}
-                >
-                  ready()
-                </button>
-              )}
-              {!allPlaced && <span className="battle-note">// {shipsLeft} left to place</span>}
-            </div>
-          )}
-          {hud.phase === "battle" && (
+          {!over && (
             <div className="battle-action">
               {hud.hasTarget ? (
                 <button type="button" className="code-btn" onClick={() => clientRef.current?.setTarget(null)} title="Clear the target point">
@@ -508,6 +336,10 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
               ) : (
                 <span className="battle-note">// click the map to set a target</span>
               )}
+            </div>
+          )}
+          {hud.phase === "battle" && (
+            <div className="battle-action">
               <button type="button" className="code-btn code-btn-danger" onClick={() => setConfirmYield(true)} title="Give up this battle">
                 yield()
               </button>
@@ -529,63 +361,16 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         </div>
       )}
 
-      {showPicker && (
-        <nav className="ship-picker" aria-label="Ships to place">
-          {fleetClasses.map((id, n) => {
-            const left = hud.available[id];
-            return (
-              <button
-                key={id}
-                type="button"
-                className={`picker-ship${tool === id ? " is-selected" : ""}`}
-                disabled={!canPlace(id)}
-                aria-pressed={tool === id}
-                aria-label={`${SHIP_CLASSES[id].name}: ${left} left (key ${n + 1})`}
-                title={`${SHIP_CLASSES[id].name} (${n + 1})`}
-                onClick={() => select(tool === id ? null : id)}
-              >
-                <ShipGlyph classId={id} scale={1.3} />
-                <span className="picker-count">{left}</span>
-              </button>
-            );
-          })}
-          {deploying && (
-            <button
-              type="button"
-              className={`picker-ship picker-remove${tool === "remove" ? " is-selected" : ""}`}
-              disabled={!canRemove}
-              aria-pressed={tool === "remove"}
-              aria-label="Remove placed ships (key X)"
-              title="Remove placed ships (X)"
-              onClick={() => select(tool === "remove" ? null : "remove")}
-            >
-              <svg viewBox="-10 -10 20 20" width="20" height="20" aria-hidden="true">
-                <circle r="8" fill="none" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2.4 2" />
-                <path d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-            </button>
-          )}
-        </nav>
-      )}
-
       <canvas
         ref={minimapRef}
         className="minimap"
-        style={{ aspectRatio: `${BATTLE_WIDTH} / ${BATTLE_HEIGHT}` }}
+        style={{ aspectRatio: `${SQRT3} / 2` }}
         aria-label="Minimap: press to move the view"
         onPointerDown={onMinimapPointer}
         onPointerMove={onMinimapPointer}
       />
 
-      {deploying && (hud.alive[PLAYER] === 0 || tool === "remove") && (
-        <p className="battle-hint">
-          {fleetEmpty
-            ? "// your fleet is empty. add ships at the construction facility."
-            : tool === "remove"
-              ? "// click or drag over your ships to take them back"
-              : "// select a ship, then click or drag to place · drag the map to move · scroll or pinch to zoom"}
-        </p>
-      )}
+      {approaching && fleetEmpty && <p className="battle-hint">// your fleet is empty. add ships at the construction facility.</p>}
 
       {confirmYield && (
         <TerminalDialog

@@ -1,19 +1,11 @@
 import type { Phase } from "../sim/hexSim";
 import type { WorldSetup } from "../sim/world";
-import type { Fleet } from "../sim/fleet";
-import type { ShipClassId } from "../sim/shipClasses";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
   /** Start a world. The prototype shows its first hex, where the human player fights. */
   | { type: "start"; setup: WorldSetup }
-  /** Place a group for the human player. `seq` increases with each request. */
-  | { type: "place"; seq: number; classId: ShipClassId; x: number; y: number }
-  /** The human player is done deploying: start the battle now (ignored with ships left to place). */
-  | { type: "ready"; seq: number }
-  /** During deployment, take back the player's group nearest (x, y), within `radius`. */
-  | { type: "remove"; seq: number; x: number; y: number; radius: number }
-  /** During battle, set (or with null, clear) the point idle ships head for. */
+  /** Set (or with null, clear) the point idle ships head for. `seq` increases with each request. */
   | { type: "target"; seq: number; point: { x: number; y: number } | null }
   /** During battle, give up: the enemy wins. */
   | { type: "yield"; seq: number }
@@ -33,10 +25,11 @@ export interface Frame {
   battleStartTick: number;
   /** Real milliseconds per sim tick at the current playback speed (for interpolation). */
   tickMs: number;
-  /** Goes up when deployment removals shift ship indices: don't interpolate across a change. */
-  rosterVersion: number;
   /** The human player's target point, or null. */
   target: { x: number; y: number } | null;
+  /** Arena size: centre to vertex. The arena is a pointy-top hexagon centred in its bounding box. */
+  radius: number;
+  /** The arena's bounding box. */
   width: number;
   height: number;
   count: number;
@@ -53,9 +46,7 @@ export interface Frame {
   missiles: Float32Array;
   /** Missile detonations since the previous frame: x, y, radius, team. */
   blasts: Float32Array;
-  /** The human player's unplaced groups. */
-  stock: Fleet;
   aliveCount: [number, number];
-  /** Highest request seq (place, ready, remove, target) the sim has applied or rejected. */
+  /** Highest request seq (target, yield) the worker has passed on to the sim. */
   lastSeq: number;
 }

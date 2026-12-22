@@ -1,7 +1,7 @@
 import { Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
-import { SHIP_CLASS_IDS, SHIP_CLASSES, type ShipClassId } from "../sim/shipClasses";
+import { SHIP_CLASS_IDS, SHIP_CLASSES } from "../sim/shipClasses";
 import type { Frame } from "../worker/protocol";
-import { modelBounds, SHIP_MODELS, UNIT_MODELS, type ShipModel } from "./shipModels";
+import { modelBounds, UNIT_MODELS, type ShipModel } from "./shipModels";
 
 /** Team colors: the player is white, the enemy grey (both read well on the red background). */
 export const TEAM_COLORS = [0xffffff, 0x9a9aa6] as const;
@@ -14,9 +14,9 @@ const TEXTURE_RESOLUTION = 6;
 const MAX_ZOOM = 3;
 /** Below this zoom, ships stop shrinking so they stay visible as small glyphs. */
 const MIN_SHIP_ZOOM = 0.4;
-/** The map edge fades in within this many world units of a ship (or the placement cursor). */
+/** The arena edge fades in within this many world units of a ship. */
 const EDGE_REVEAL = 400;
-/** The map edge is drawn in segments of this length, each with its own brightness. */
+/** The arena edge is drawn in segments of this length, each with its own brightness. */
 const EDGE_BIN = 50;
 /** Keyboard panning speed, screen pixels per second. */
 const KEY_PAN_SPEED = 900;
@@ -56,18 +56,13 @@ export class BattleRenderer {
   private readonly border = new Graphics();
   private readonly ships = new Container();
   private readonly fx = new Graphics();
-  private readonly ghost = new Sprite();
   private stars: StarLayer[] = [];
-  /** Per class: battlefield ship, and placement preview (the whole group). */
+  /** Per class: the battlefield ship's texture and anchor. */
   private textures: Texture[] = [];
   private anchors: [number, number][] = [];
-  private ghostTextures: Texture[] = [];
-  private ghostAnchors: [number, number][] = [];
   private readonly sprites: Sprite[] = [];
-  /** Class and team each sprite was made for (a slot can change hands after a deployment removal). */
+  /** Class and team each sprite was made for. */
   private readonly spriteKind: number[] = [];
-  /** Remove tool: pointer position and pick radius in world units, or null when not in use. */
-  private eraser: { x: number; y: number; r: number } | null = null;
 
   private prev: Frame | null = null;
   private curr: Frame | null = null;
@@ -82,7 +77,7 @@ export class BattleRenderer {
   private camReady = false;
   private readonly keysHeld = new Set<string>();
   private minimap: HTMLCanvasElement | null = null;
-  /** Per-segment brightness of each map edge: top, bottom, left, right. */
+  /** Per-segment brightness of each of the arena's six edges. */
   private edges: Float32Array[] = [];
 
   private constructor(private readonly host: HTMLElement) {}
@@ -107,9 +102,6 @@ export class BattleRenderer {
       const [tex, anchor] = this.makeTexture(UNIT_MODELS[id]);
       this.textures.push(tex);
       this.anchors.push(anchor);
-      const [gTex, gAnchor] = this.makeTexture(SHIP_MODELS[id]);
-      this.ghostTextures.push(gTex);
-      this.ghostAnchors.push(gAnchor);
     }
 
     this.stars = [
@@ -118,9 +110,7 @@ export class BattleRenderer {
     ];
     for (const layer of this.stars) this.app.stage.addChild(layer.sprite);
 
-    this.ghost.visible = false;
-    this.ghost.alpha = 0.45;
-    this.world.addChild(this.border, this.ships, this.fx, this.ghost);
+    this.world.addChild(this.border, this.ships, this.fx);
     this.app.stage.addChild(this.world);
     this.app.ticker.add((ticker) => this.render(ticker.deltaMS));
   }
@@ -297,6 +287,14 @@ export class BattleRenderer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
 
+    // The arena's outline.
+    ctx.beginPath();
+    hexVertices(f).forEach(([x, y], k) => (k === 0 ? ctx.moveTo(ox + x * m, oy + y * m) : ctx.lineTo(ox + x * m, oy + y * m)));
+    ctx.closePath();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
     for (const team of [0, 1] as const) {
       ctx.fillStyle = TEAM_CSS[team];
       for (let i = 0; i < f.count; i++) {
@@ -323,27 +321,7 @@ export class BattleRenderer {
     ctx.strokeRect(ox + x0 * m + 0.5, oy + y0 * m + 0.5, Math.max(1, (x1 - x0) * m - 1), Math.max(1, (y1 - y0) * m - 1));
   }
 
-  // ---------- Placement preview ----------
-
-  /** Shows a translucent preview of the selected ship under the pointer (null hides it). */
-  setGhost(classId: ShipClassId | null, sx = 0, sy = 0): void {
-    const p = classId ? this.screenToWorld(sx, sy) : null;
-    if (!classId || !p) {
-      this.ghost.visible = false;
-      return;
-    }
-    const c = SHIP_CLASS_IDS.indexOf(classId);
-    this.ghost.texture = this.ghostTextures[c]!;
-    this.ghost.anchor.set(...this.ghostAnchors[c]!);
-    this.ghost.position.set(p.x, p.y);
-    this.ghost.visible = true;
-  }
-
-  /** Shows the remove tool's pick ring under the pointer (screen px; null hides it). */
-  setEraser(sx: number | null, sy = 0, radiusPx = 0): void {
-    const p = sx === null ? null : this.screenToWorld(sx, sy);
-    this.eraser = p ? { x: p.x, y: p.y, r: radiusPx / this.cam.zoom } : null;
-  }
+  // ---------- Queries ----------
 
   /** Current zoom, screen pixels per world unit. */
   get zoom(): number {
@@ -389,12 +367,10 @@ export class BattleRenderer {
 
     // Zoomed far out, draw ships (and their effects) larger than life so they stay visible.
     const shipScale = Math.max(1, MIN_SHIP_ZOOM / zoom);
-    this.ghost.scale.set(shipScale);
 
     // Ships, interpolated between the previous and current frame.
     const t = Math.min(1, (now - this.currAt) / f.tickMs);
-    // After a deployment removal the same index can be a different ship: don't blend those.
-    const p = this.prev && this.prev.rosterVersion === f.rosterVersion ? this.prev : null;
+    const p = this.prev;
     if (this.interp.length < f.count * 2) this.interp = new Float32Array(Math.max(f.count * 2, this.interp.length * 2));
     for (let i = f.count; i < this.sprites.length; i++) this.sprites[i]!.visible = false;
     for (let i = 0; i < f.count; i++) {
@@ -420,10 +396,6 @@ export class BattleRenderer {
     const g = this.fx.clear();
     const lw = 1 / zoom;
     if (f.target) this.drawTarget(g, f.target.x, f.target.y, zoom, now);
-    if (this.eraser) {
-      const e = this.eraser;
-      g.circle(e.x, e.y, e.r).fill({ color: 0xffffff, alpha: 0.06 }).stroke({ width: lw, color: 0xffffff, alpha: 0.7 });
-    }
     this.beams = this.beams.filter((b) => now - b.born < BEAM_LIFE_MS && b.from < f.count && b.to < f.count);
     for (const b of this.beams) {
       const a = 1 - (now - b.born) / BEAM_LIFE_MS;
@@ -472,21 +444,28 @@ export class BattleRenderer {
   }
 
   /**
-   * The map edge is invisible except near ships (and the placement cursor): each edge is split
-   * into segments whose brightness falls off with distance from the nearest ship.
+   * The arena edge is invisible except near ships: each of the six edges is split into segments
+   * whose brightness falls off with distance from the nearest ship.
    */
   private drawBorder(f: Frame): void {
-    const w = f.width, h = f.height;
+    const verts = hexVertices(f);
+    const cx = f.width / 2, cy = f.height / 2, apothem = f.width / 2, R = f.radius;
     if (this.edges.length === 0) {
-      const nx = Math.ceil(w / EDGE_BIN), ny = Math.ceil(h / EDGE_BIN);
-      this.edges = [new Float32Array(nx), new Float32Array(nx), new Float32Array(ny), new Float32Array(ny)];
+      const bins = Math.ceil(R / EDGE_BIN);
+      this.edges = Array.from({ length: 6 }, () => new Float32Array(bins));
     }
-    const [top, bottom, left, right] = this.edges as [Float32Array, Float32Array, Float32Array, Float32Array];
     for (const e of this.edges) e.fill(0);
 
-    // A point `perp` units from an edge, at position `along` it, lights nearby segments.
+    // Per edge: start vertex, unit vector along it, outward unit normal.
+    const geo = this.edges.map((_, k) => {
+      const [x0, y0] = verts[k]!, [x1, y1] = verts[(k + 1) % 6]!;
+      const ux = (x1 - x0) / R, uy = (y1 - y0) / R;
+      const mx = (x0 + x1) / 2 - cx, my = (y0 + y1) / 2 - cy;
+      return { x0, y0, ux, uy, nx: mx / apothem, ny: my / apothem };
+    });
+
+    // A ship `perp` units from an edge, at position `along` it, lights nearby segments.
     const light = (bins: Float32Array, perp: number, along: number) => {
-      if (perp >= EDGE_REVEAL) return;
       const k = 1 - Math.max(0, perp) / EDGE_REVEAL;
       const b0 = Math.max(0, Math.floor((along - EDGE_REVEAL) / EDGE_BIN));
       const b1 = Math.min(bins.length - 1, Math.floor((along + EDGE_REVEAL) / EDGE_BIN));
@@ -495,31 +474,27 @@ export class BattleRenderer {
         if (a > bins[b]!) bins[b] = a;
       }
     };
-    const reveal = (x: number, y: number) => {
-      light(top, y, x);
-      light(bottom, h - y, x);
-      light(left, x, y);
-      light(right, w - x, y);
-    };
-    for (let i = 0; i < f.count; i++) if (f.alive[i]) reveal(this.interp[i * 2]!, this.interp[i * 2 + 1]!);
-    if (this.ghost.visible) reveal(this.ghost.x, this.ghost.y);
+    for (let i = 0; i < f.count; i++) {
+      if (!f.alive[i]) continue;
+      const px = this.interp[i * 2]!, py = this.interp[i * 2 + 1]!;
+      geo.forEach((e, k) => {
+        const perp = apothem - ((px - cx) * e.nx + (py - cy) * e.ny);
+        if (perp < EDGE_REVEAL) light(this.edges[k]!, perp, (px - e.x0) * e.ux + (py - e.y0) * e.uy);
+      });
+    }
 
     const g = this.border.clear();
     const width = 1 / this.cam.zoom;
-    const segments = (bins: Float32Array, fixed: number, horizontal: boolean, len: number) => {
+    geo.forEach((e, k) => {
+      const bins = this.edges[k]!;
       for (let b = 0; b < bins.length; b++) {
         const a = bins[b]!;
         if (a < 0.02) continue;
-        const s0 = b * EDGE_BIN, s1 = Math.min(len, s0 + EDGE_BIN);
-        if (horizontal) g.moveTo(s0, fixed).lineTo(s1, fixed);
-        else g.moveTo(fixed, s0).lineTo(fixed, s1);
+        const s0 = b * EDGE_BIN, s1 = Math.min(R, s0 + EDGE_BIN);
+        g.moveTo(e.x0 + e.ux * s0, e.y0 + e.uy * s0).lineTo(e.x0 + e.ux * s1, e.y0 + e.uy * s1);
         g.stroke({ width, color: 0xffffff, alpha: 0.6 * a });
       }
-    };
-    segments(top, 0, true, w);
-    segments(bottom, h, true, w);
-    segments(left, 0, false, h);
-    segments(right, w, false, h);
+    });
   }
 
   private sprite(i: number, cls: number, team: number): Sprite {
@@ -544,4 +519,17 @@ export class BattleRenderer {
     this.minimap = null;
     this.app.destroy({ removeView: true }, { children: true, texture: true, textureSource: true });
   }
+}
+
+/** The arena's six corners, clockwise from the top (pointy-top hexagon centred in the frame's box). */
+function hexVertices(f: Frame): [number, number][] {
+  const cx = f.width / 2, cy = f.height / 2, a = f.width / 2, R = f.radius;
+  return [
+    [cx, cy - R],
+    [cx + a, cy - R / 2],
+    [cx + a, cy + R / 2],
+    [cx, cy + R],
+    [cx - a, cy + R / 2],
+    [cx - a, cy - R / 2],
+  ];
 }

@@ -48,21 +48,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       timer = setInterval(loop, 1000 / 60);
       post();
       break;
-    case "place":
-      lastSeq = msg.seq;
-      if (battle && battle.phase !== "over") send({ player: PLAYER, classId: msg.classId, x: msg.x, y: msg.y });
-      break;
-    case "ready":
-      lastSeq = msg.seq;
-      if (battle && battle.phase === "deploy") send({ kind: "ready", player: PLAYER });
-      break;
-    case "remove":
-      lastSeq = msg.seq;
-      if (battle && battle.phase === "deploy") send({ kind: "remove", player: PLAYER, x: msg.x, y: msg.y, radius: msg.radius });
-      break;
     case "target":
       lastSeq = msg.seq;
-      if (battle && battle.phase === "battle") {
+      if (battle && battle.phase !== "over") {
         send(
           msg.point
             ? { kind: "target", player: PLAYER, x: msg.point.x, y: msg.point.y }
@@ -132,8 +120,8 @@ function post(): void {
     yielded: b.yielded,
     battleStartTick: b.battleStartTick,
     tickMs: TICK_MS / speed,
-    rosterVersion: b.rosterVersion,
     target: b.hasTarget[PLAYER] ? { x: b.targetX[PLAYER], y: b.targetY[PLAYER] } : null,
+    radius: b.arena.radius,
     width: b.width,
     height: b.height,
     count: n,
@@ -145,7 +133,6 @@ function post(): void {
     deaths: Int32Array.from(deaths),
     missiles,
     blasts: Float32Array.from(blasts),
-    stock: { ...b.stock[PLAYER] },
     aliveCount: [b.aliveCount[0], b.aliveCount[1]],
     lastSeq,
   };

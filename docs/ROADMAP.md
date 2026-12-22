@@ -42,14 +42,14 @@ Small and mostly invisible. Prepares the code for everything after it.
 
 The first taste of the new game: inside one hex, flying the flagship with a fleet around you.
 
-- [ ] Hexagonal arena with six edges (replacing the rectangle), sized so crossing it takes meaningful time.
+- [x] Hexagonal arena with six edges (replacing the rectangle), sized so crossing it takes meaningful time.
 - [ ] The flagship: flown by the player (keyboard, gamepad later), camera follows it, needs no charge. Steering is recorded as changes in direction scheduled for a tick, so replays still work.
 - [ ] Default behaviors as rule lists: follow the flagship, guard the center, patrol the edge, attack enemies in sight.
 - [ ] Flagship powers: assign a target to an enemy ship; one special weapon.
 - [ ] Start the new roster: Flagship, Fighter and Rammer, replacing the old classes (stats are first guesses).
 - [ ] A bot fleet enters the hex and fights. Battle ends when one side has no ships.
 - [ ] Global pause.
-- [ ] Remove the deploy phase. Ships exist in the hex from the start.
+- [x] Remove the deploy phase. Ships exist in the hex from the start.
 
 **Question:** is flying a flagship among a semi-autonomous fleet fun, and do battles still read clearly with the camera following the flagship?
 
