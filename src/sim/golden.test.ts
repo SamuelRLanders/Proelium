@@ -54,6 +54,20 @@ function voyage(name: string, seed: number, fleet: Fleet): Scenario {
   return { name, setup: { seed, radius: 1000, playerFleet: fleet }, inputs, untilBattleEnds: false };
 }
 
+/** No enemies: 12 fighters move east, the rammers north-east and 6 fighters north-west; then the flagship follows east. */
+function moves(name: string, seed: number): Scenario {
+  const move = (tick: number, dest: { q: number; r: number }, ships: Record<string, number> | null): ScheduledInput =>
+    ({ to: "world", kind: "move", tick, player: PLAYER, from: HOME, dest, ships });
+  const inputs: ScheduledInput[] = [
+    move(0, { q: 1, r: 0 }, { fighter: 12 }),
+    move(15, { q: 1, r: -1 }, { rammer: 99 }),
+    move(30, { q: 0, r: -1 }, { fighter: 6 }),
+    steer(400, 1, 0),
+    steer(900, 0, 0),
+  ];
+  return { name, setup: { seed, radius: 1000, playerFleet: defaultFleet() }, inputs, untilBattleEnds: false };
+}
+
 const allClasses: Fleet = { ...emptyFleet(), fighter: 15, rammer: 12 };
 
 const SCENARIOS: Scenario[] = [
@@ -63,6 +77,7 @@ const SCENARIOS: Scenario[] = [
   battle("fighters and rammers, seed 3", 3, allClasses),
   battle("fighters and rammers, seed 99", 99, allClasses),
   voyage("voyage, seed 11", 11, defaultFleet()),
+  moves("moves, seed 13", 13),
 ];
 
 /** stateHash plus velocity and heading, for a stricter check. */
@@ -107,6 +122,9 @@ const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
   "default fleet, seed 42": { hash: 1212921262, tick: 696, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
   "fighters and rammers, seed 3": { hash: 2649090336, tick: 672, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
   "fighters and rammers, seed 99": { hash: 3286588533, tick: 535, ...HOME_ONLY, alive: "11/0", applied: 8, kinds: ALL },
+  "moves, seed 13": {
+    hash: 1765858347, tick: 7200, hexes: "0,0 1,-1 0,-1 1,0", visited: "0,0 1,-1 0,-1 1,0", alive: "12/0 10/0 6/0 13/0", applied: 5, kinds: "move,steer",
+  },
   "voyage, seed 11": { hash: 837855774, tick: 7200, hexes: "0,0", visited: "0,0 1,0 1,-1", alive: "41/0", applied: 5, kinds: "steer" },
 };
 

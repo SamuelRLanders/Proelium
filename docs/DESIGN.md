@@ -552,6 +552,8 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Map size | Endless: hexes are generated from the world seed as needed, and only hexes with ships in them are simulated. | A bounded map, considered. | An endless game wants an endless map; generating by coordinates keeps it deterministic in any visiting order. |
 | Flagship between hexes | The flagship crosses into the neighbouring hex by flying into the edge facing it (steered into it, not skimming along it). | Moving only through ordered moves. | The player is flying it anyway; it's also how they reach a battle elsewhere. |
 | Bots in Milestone 2 | No bot fleets in play while the map system is built. The bot code is kept (and tested) for later. | Bot fleets placed at each phase change. | Build and judge the map, moves and phases first. |
+| Choosing ships to move | A move names how many of each class go, or all of them; the ships nearest the facing edge go first. Moves already ordered can be recalled until the ships leave. Free until the economy exists. | Selecting individual ships. | Quick to order from the map; fleets of hundreds can't be picked ship by ship. |
+| Retreat (prototype) | A move of every ship in the hex to a neighbour, during the battle. | Undefined in code. | Retreat was always meant to be physical; this is exactly that. |
 | Hex contents in Milestone 2 | Empty space; bodies and resources arrive with the economy (Milestone 3). | Undefined. | Nothing to harvest yet. |
 
 ## Open questions and benched ideas

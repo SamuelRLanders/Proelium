@@ -1,4 +1,5 @@
-import type { WorldSetup } from "../sim/world";
+import type { HexCoord } from "../sim/map";
+import type { MoveCommand, WorldSetup } from "../sim/world";
 import type { Frame, ToWorker } from "./protocol";
 
 /** Main-thread handle to a battle running in the sim worker. */
@@ -34,6 +35,16 @@ export class BattleClient {
     this.steerX = dx;
     this.steerY = dy;
     this.send({ type: "steer", dx, dy });
+  }
+
+  /** Orders ships in hex `from` to the neighbouring hex `dest`; null ships sends them all. */
+  move(from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): void {
+    this.send({ type: "move", from, dest, ships });
+  }
+
+  /** Cancels the moves ordered in hex `from`. */
+  recall(from: HexCoord): void {
+    this.send({ type: "recall", from });
   }
 
   /** Pauses or resumes the whole game. */

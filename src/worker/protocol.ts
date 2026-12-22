@@ -1,4 +1,5 @@
 import type { HexCoord } from "../sim/map";
+import type { MoveCommand } from "../sim/world";
 import type { WorldSetup } from "../sim/world";
 
 /** Main thread -> sim worker. */
@@ -7,6 +8,10 @@ export type ToWorker =
   | { type: "start"; setup: WorldSetup }
   /** Set (or with null, clear) the waypoint idle ships head for. `seq` increases with each request. */
   | { type: "waypoint"; seq: number; point: { x: number; y: number } | null }
+  /** Order ships in hex `from` to the neighbouring hex `dest` (see MoveCommand); null ships: all of them. */
+  | { type: "move"; from: HexCoord; dest: HexCoord; ships: MoveCommand["ships"] }
+  /** Cancel the moves ordered in hex `from`. */
+  | { type: "recall"; from: HexCoord }
   /** Mark the enemy ship with this global id (or with null, clear the mark). */
   | { type: "mark"; seq: number; gid: number | null }
   /**

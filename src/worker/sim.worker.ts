@@ -71,6 +71,12 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       lastSeq = msg.seq;
       if (world) send(msg.gid === null ? { kind: "clearMark", player: PLAYER } : { kind: "mark", player: PLAYER, gid: msg.gid });
       break;
+    case "move":
+      world?.queue({ to: "world", kind: "move", tick: world.tick, player: PLAYER, from: msg.from, dest: msg.dest, ships: msg.ships });
+      break;
+    case "recall":
+      world?.queue({ to: "world", kind: "recall", tick: world.tick, player: PLAYER, from: msg.from });
+      break;
     case "steer":
       steerWanted.dx = msg.dx;
       steerWanted.dy = msg.dy;

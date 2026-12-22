@@ -1,9 +1,10 @@
-import { makeArena } from "./arena";
+import { EDGE_NORMALS, makeArena } from "./arena";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
-import { fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
-import { coordKey, hexSeed, neighbor, type HexCoord } from "./map";
+import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
+import { coordKey, edgeToward, hexSeed, neighbor, type HexCoord } from "./map";
 import type { Programs } from "./programs";
 import { ShipRegistry } from "./registry";
+import { FLEET_CLASS_IDS, type FleetClassId } from "./shipClasses";
 
 export type { HexCoord } from "./map";
 
@@ -32,8 +33,33 @@ export interface SteerCommand {
   dy: number;
 }
 
+/**
+ * Orders ships in hex `from` to the neighbouring hex `dest`: they fly to the edge facing it and
+ * cross. `ships` says how many of each class go (the ones nearest that edge go first; asking for
+ * more than there are sends them all); null sends every ship there but the flagship, which is
+ * flown, not ordered. Ships already on their way elsewhere can be redirected this way.
+ */
+export interface MoveCommand {
+  to: "world";
+  kind: "move";
+  tick: number;
+  player: number;
+  from: HexCoord;
+  dest: HexCoord;
+  ships: Partial<Record<FleetClassId, number>> | null;
+}
+
+/** Cancels every move ordered for the player's ships in hex `from`: they stay. */
+export interface RecallCommand {
+  to: "world";
+  kind: "recall";
+  tick: number;
+  player: number;
+  from: HexCoord;
+}
+
 /** Inputs the world handles itself, addressed `to: "world"`. */
-export type WorldCommand = SteerCommand;
+export type WorldCommand = SteerCommand | MoveCommand | RecallCommand;
 
 /** Every input the sim takes, each scheduled for a tick and addressed to the world or a hex. */
 export type ScheduledInput = WorldCommand | HexInput;
@@ -176,9 +202,43 @@ export class World {
         this.flagshipHex(p)?.setSteer(p, sx, sy);
         return true;
       }
+      case "move":
+        return this.move(p, c.from, c.dest, c.ships);
+      case "recall": {
+        const hex = this.hexAt(c.from);
+        if (!hex) return false;
+        let any = false;
+        for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === p && hex.sendToEdge(i, -1)) any = true;
+        return any;
+      }
       default:
         return false;
     }
+  }
+
+  /** Sends ships from one hex to a neighbouring one (see MoveCommand). Returns whether any were sent. */
+  private move(p: 0 | 1, from: HexCoord, dest: HexCoord, ships: MoveCommand["ships"]): boolean {
+    const hex = from && dest ? this.hexAt(from) : undefined;
+    const edge = hex ? edgeToward(from, dest) : -1;
+    if (!hex || edge < 0) return false;
+    const a = hex.arena;
+    const [nx, ny] = EDGE_NORMALS[edge]!;
+    let any = false;
+    for (const id of FLEET_CLASS_IDS) {
+      const raw = ships === null ? Infinity : ships?.[id] ?? 0;
+      const want = typeof raw === "number" && raw > 0 ? Math.floor(raw) : 0;
+      if (want <= 0) continue;
+      // This class's ships here, not already headed for that edge, nearest to it first.
+      const c = CLASS_INDEX[id];
+      const pick: { i: number; d: number }[] = [];
+      for (let i = 0; i < hex.count; i++) {
+        if (!hex.alive[i] || hex.team[i] !== p || hex.cls[i] !== c || hex.exitEdge[i] === edge) continue;
+        pick.push({ i, d: a.apothem - ((hex.x[i]! - a.cx) * nx + (hex.y[i]! - a.cy) * ny) });
+      }
+      pick.sort((u, v) => u.d - v.d || u.i - v.i);
+      for (const { i } of pick.slice(0, want)) if (hex.sendToEdge(i, edge)) any = true;
+    }
+    return any;
   }
 
   /** Starts simulating the hex at `at` from `tick`, with these ships placed in it. */

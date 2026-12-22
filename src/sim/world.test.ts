@@ -112,6 +112,61 @@ describe("World", () => {
     expect(b.hexes.map(stateHash)).toEqual(a.hexes.map(stateHash));
   });
 
+  describe("moves", () => {
+    const move = (tick: number, from: HexCoord, dest: HexCoord, ships: Record<string, number> | null): ScheduledInput =>
+      ({ to: "world", kind: "move", tick, player: PLAYER, from, dest, ships });
+    const fleetIn = (w: World, at: HexCoord) => {
+      const h = w.hexAt(at);
+      const n = { fighter: 0, rammer: 0, flagship: 0 };
+      if (h) for (let i = 0; i < h.count; i++) if (h.alive[i] && h.team[i] === PLAYER) n[(["flagship", "fighter", "rammer"] as const)[h.cls[i]!]!]++;
+      return n;
+    };
+
+    it("sends the ships asked for to the neighbouring hex, nearest to the edge first", () => {
+      const w = new World(setup());
+      const home = w.hexAt(HOME)!;
+      // The 10 fighters nearest the east edge.
+      const near = Array.from({ length: home.count }, (_, i) => i)
+        .filter((i) => home.cls[i] === 1)
+        .sort((a, b) => home.x[b]! - home.x[a]! || a - b)
+        .slice(0, 10)
+        .map((i) => home.gid[i]!);
+      w.queue(move(0, HOME, EAST, { fighter: 10, rammer: 2 }));
+      w.step();
+      const sent = Array.from({ length: home.count }, (_, i) => i).filter((i) => home.exitEdge[i] === 0);
+      expect(sent).toHaveLength(12);
+      for (const gid of near) expect(home.exitEdge[w.registry.slotOf(gid)]).toBe(0);
+      for (let t = 0; t < 30 * 10; t++) w.step();
+      expect(fleetIn(w, EAST)).toEqual({ fighter: 10, rammer: 2, flagship: 0 });
+      expect(fleetIn(w, HOME)).toEqual({ fighter: 20, rammer: 8, flagship: 1 });
+    });
+
+    it("sends everything but the flagship when no counts are given, and all there are when asked for more", () => {
+      const w = run(setup(), [move(0, HOME, { q: 0, r: -1 }, null), move(0, HOME, EAST, { fighter: 999 })], 30 * 10);
+      expect(fleetIn(w, EAST)).toEqual({ fighter: 30, rammer: 0, flagship: 0 }); // redirected
+      expect(fleetIn(w, { q: 0, r: -1 })).toEqual({ fighter: 0, rammer: 10, flagship: 0 });
+      expect(fleetIn(w, HOME)).toEqual({ fighter: 0, rammer: 0, flagship: 1 });
+      expect(w.inputLog).toHaveLength(2);
+    });
+
+    it("recalls ships still on their way", () => {
+      const w = run(setup(), [move(0, HOME, EAST, null), { to: "world", kind: "recall", tick: 30, player: PLAYER, from: HOME }], 30 * 10);
+      expect(fleetIn(w, HOME)).toEqual({ fighter: 30, rammer: 10, flagship: 1 });
+      expect(w.coords).toEqual([HOME]);
+    });
+
+    it("ignores moves to a hex that isn't next door, from an empty hex, or of no ships", () => {
+      const w = run(setup(), [
+        move(0, HOME, { q: 2, r: 0 }, null),
+        move(0, EAST, HOME, null),
+        move(0, HOME, EAST, { fighter: 0, rammer: -3 }),
+        move(0, HOME, EAST, {}),
+        { to: "world", kind: "recall", tick: 0, player: PLAYER, from: HOME }, // nothing to recall
+      ], 5);
+      expect(w.inputLog).toEqual([]);
+    });
+  });
+
   it("rejects inputs for past ticks", () => {
     const w = run(setup(), [], 3);
     expect(() => w.queue(waypoint(HOME, 2, 0, 0))).toThrow();
