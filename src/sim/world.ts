@@ -124,6 +124,9 @@ export interface HexSummary {
   ships: Partial<Record<FleetClassId, number>> | null;
   /** Solar energy in the player's depots here; null when cut off. */
   energy: number | null;
+  /** The player's ships here that want to recharge, and those out of charge (drifting); null when cut off. */
+  lowCharge: number | null;
+  depleted: number | null;
   /** How many of the player's ships here are on their way out through each edge (0-5); null when cut off. */
   outbound: number[] | null;
   /** Enemy ships here; null when cut off. */
@@ -387,8 +390,40 @@ export class World {
     this.trackFlagship();
     this.autoRecover();
     this.updateConnection();
+    this.updateNetworks();
     this.checkPhase();
     this.tick++;
+  }
+
+  /**
+   * Sets each hex's player network size for drain: every charged ship connected to the flagship
+   * is one network; a cut-off hex is a network of its own.
+   */
+  private updateNetworks(): void {
+    const counts = this.hexes.map((hex) => {
+      let n = 0;
+      for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === PLAYER && hex.charge[i]! > 0) n++;
+      return n;
+    });
+    let linked = 0;
+    for (let h = 0; h < this.hexes.length; h++) if (this.connected.has(coordKey(this.coords[h]!))) linked += counts[h]!;
+    for (let h = 0; h < this.hexes.length; h++) {
+      this.hexes[h]!.network[PLAYER] = this.connected.has(coordKey(this.coords[h]!)) ? linked : counts[h]!;
+    }
+  }
+
+  /**
+   * Gives a dock in hex `at` up to `amount` energy from the depots it can draw on (see `pool`),
+   * in step order. Returns how much it gave. Other sides use their own depots in the hex.
+   */
+  private drawEnergy(p: 0 | 1, at: HexCoord, amount: number): number {
+    if (p !== PLAYER) return this.hexAt(at)?.drawOwnEnergy(p, amount) ?? 0;
+    let left = amount;
+    for (const hex of this.pool(p, at)) {
+      if (left <= 0) break;
+      left -= hex.drawOwnEnergy(p, left);
+    }
+    return amount - left;
   }
 
   /** The player's view of the world (see WorldSummary). */
@@ -402,16 +437,23 @@ export class World {
       let ships: Partial<Record<FleetClassId, number>> | null = null;
       let outbound: number[] | null = null;
       let energy: number | null = null;
+      let lowCharge: number | null = null, depleted: number | null = null;
       if (connected) {
         ships = {};
         outbound = [0, 0, 0, 0, 0, 0];
         energy = 0;
+        lowCharge = 0;
+        depleted = 0;
         for (let i = 0; i < hex.count; i++) {
           if (!hex.alive[i] || hex.team[i] !== p) continue;
           const id = SHIP_CLASS_IDS[hex.cls[i]!]!;
           if (id !== "flagship") ships[id] = (ships[id] ?? 0) + 1;
           if (hex.exitEdge[i]! >= 0) outbound[hex.exitEdge[i]!]!++;
           energy += hex.energy[i]!;
+          if (SHIP_CLASSES[id].charge) {
+            if (hex.charge[i]! <= 0) depleted++;
+            else if (hex.recharging[i]) lowCharge++;
+          }
         }
       }
       hexes.push({
@@ -419,6 +461,8 @@ export class World {
         connected,
         ships,
         energy,
+        lowCharge,
+        depleted,
         outbound,
         enemies: connected ? hex.aliveCount[1 - p]! : null,
         battle: connected && hex.battle,
@@ -573,6 +617,8 @@ export class World {
       this.registry,
       this.nextHexId++,
     );
+    const coord = { q: at.q, r: at.r };
+    hex.drawEnergy = (p, amount) => this.drawEnergy(p, coord, amount);
     this.byKey.set(key, hex);
     this.hexes.push(hex);
     this.coords.push({ q: at.q, r: at.r });

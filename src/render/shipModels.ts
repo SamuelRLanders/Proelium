@@ -19,6 +19,11 @@ export const SHIP_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
   solarHarvester: { kind: "polygon", points: [0, -8, 3, -3, 12, -3, 12, 3, 3, 3, 0, 8, -3, 3, -12, 3, -12, -3, -3, -3] },
   // A blunt, boxy hull.
   solarDepot: { kind: "polygon", points: [-6, -12, 6, -12, 10, -8, 10, 8, 6, 12, -6, 12, -10, 8, -10, -8] },
+  // A ring of arms around a hub: berths for ships to charge at.
+  chargingDock: {
+    kind: "circles",
+    circles: [{ x: 0, y: 0, r: 7 }, { x: 0, y: -12, r: 4 }, { x: 10.4, y: 6, r: 4 }, { x: -10.4, y: 6, r: 4 }],
+  },
 };
 
 /** Shape of a single ship on the battlefield (the same as its icon). */

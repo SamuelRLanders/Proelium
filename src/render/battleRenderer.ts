@@ -493,6 +493,9 @@ export class BattleRenderer {
       s.position.set(x, y);
       s.scale.set(shipScale);
       s.rotation = Math.atan2(f.pos[i * 4 + 2]!, -f.pos[i * 4 + 3]!); // models point up (-y)
+      // Ships fade as their charge runs low, and go dim when it's gone.
+      const charge = f.charge[i]! / 255;
+      s.alpha = charge <= 0 ? 0.3 : 0.55 + 0.45 * Math.min(1, charge / 0.3);
     }
 
     this.drawBodies(f);

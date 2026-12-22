@@ -45,6 +45,8 @@ interface Hud {
   holds: HexCoord[];
   /** Energy the player can spend, and what their depots could hold, in whole units. */
   energy: [number, number];
+  /** Ships in contact that are out of charge, drifting. */
+  depleted: number;
 }
 
 const hexLabel = (at: HexCoord) => `${at.q}, ${at.r}`;
@@ -114,6 +116,7 @@ function toHud(frame: Frame, intents: Intents): Hud {
     recoverIn: w.recoverIn < 0 ? -1 : Math.ceil(w.recoverIn / TICK_RATE),
     holds: w.hexes.map((h) => h.at),
     energy: [Math.floor(w.stores.energy), Math.round(w.stores.energyCapacity)],
+    depleted: w.hexes.reduce((n, h) => n + (h.depleted ?? 0), 0),
   };
 }
 
@@ -127,6 +130,7 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.hasMark === b.hasMark &&
     a.phase === b.phase &&
     a.recoverIn === b.recoverIn &&
+    a.depleted === b.depleted &&
     a.energy[1] === b.energy[1] &&
     a.battles.join(" ") === b.battles.join(" ") &&
     a.holds.map(hexLabel).join(" ") === b.holds.map(hexLabel).join(" ") &&
@@ -499,6 +503,11 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
           <span className="battle-note" title="Energy in your depots in contact, and what they can hold">
             energy {hud.energy[0].toLocaleString("en-US")} / {hud.energy[1].toLocaleString("en-US")}
           </span>
+          {hud.depleted > 0 && (
+            <span className="battle-warning" title="They drift and take damage until a dock charges them">
+              ! {hud.depleted} {hud.depleted === 1 ? "ship" : "ships"} out of charge
+            </span>
+          )}
           {hud.battles.map((at) => (
             <span key={at} className="battle-warning">! battle in hex {at}</span>
           ))}

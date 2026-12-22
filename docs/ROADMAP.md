@@ -81,8 +81,8 @@ The big structural step: many hexes, an event-driven world sim, and the phase rh
 
 The nomadic loop: harvest, build, run dry, move on.
 
-- [ ] Charge on every ship except the flagship; charging docks with a hard cap per hex; depletion damage; faster drain in battle.
-- [ ] Cut-off fleets now run down their charge, which makes them a clock.
+- [x] Charge on every ship except the flagship; charging docks with a hard cap per hex; depletion damage; faster drain in battle. Ships below 30% fly to a dock (the `lowCharge` → `recharge` rule) and wait at a berth until full; a dock charges 3 at a time and only 4 docks per side work in a hex. Drain also grows with network size and depot fullness. Out of charge, a ship drifts and loses 1% of its health a second.
+- [x] Cut-off fleets now run down their charge, which makes them a clock: their docks draw only on depots in their own hex.
 - [x] Celestial bodies in hexes (planets with material mixes, stars), which deplete over time ([src/sim/bodies.ts](../src/sim/bodies.ts)). Generated per hex from the seed; the world keeps them between visits. (Depletion arrives with harvesters.)
 - [ ] Material harvester, material depot, basic refinery (raw mix → one chosen category), solar harvester and solar depot. *Solar harvester and depot done: harvesters circle the nearest star and fill depots in their hex; stores travel with their depot.*
 - [ ] Five material categories with their behaviors: volatile depots explode when hit, radioactives decay, biomass grows in charged containment, exotics reduce drain.

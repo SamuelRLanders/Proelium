@@ -77,6 +77,9 @@ export interface ShipState {
   cooldown: number;
   /** Solar energy it carries (depots). */
   energy: number;
+  charge: number;
+  /** It was on its way to recharge (see the lowCharge condition). */
+  recharging: boolean;
   /** The edge it left through (index into EDGE_NORMALS). */
   edge: number;
   /** It was its side's flagship. */
@@ -141,6 +144,8 @@ const DO_ATTACK = ACTIONS.indexOf("attack");
 const DO_ORBIT_WAYPOINT = ACTIONS.indexOf("orbitWaypoint");
 const DO_ORBIT_CENTER = ACTIONS.indexOf("orbitCenter");
 const DO_HARVEST = ACTIONS.indexOf("harvest");
+const DO_RECHARGE = ACTIONS.indexOf("recharge");
+const IF_LOW_CHARGE = CONDITIONS.indexOf("lowCharge");
 /** No rule matched: hold still. */
 const DO_NOTHING = -1;
 
@@ -162,6 +167,12 @@ interface ClassStats {
   solarRate: number;
   /** Solar depots: energy it holds at most (0: not a depot). */
   energyCapacity: number;
+  /** Charge when full (0: needs none, like the flagship). */
+  chargeCap: number;
+  /** Docks: ships charged at once (0: not a dock), charge given to each per tick, energy per unit of charge. */
+  berths: number;
+  dockRate: number;
+  energyPerCharge: number;
 }
 
 const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
@@ -181,6 +192,10 @@ const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
     cooldown: a.kind === "none" ? 1 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
     solarRate: c.harvest?.from === "star" ? c.harvest.rate / TICK_RATE : 0,
     energyCapacity: c.storage?.of === "energy" ? c.storage.capacity : 0,
+    chargeCap: c.charge ?? 0,
+    berths: c.dock?.berths ?? 0,
+    dockRate: (c.dock?.rate ?? 0) / TICK_RATE,
+    energyPerCharge: c.dock?.energyPerCharge ?? 0,
   };
 });
 
@@ -210,6 +225,31 @@ const RAM_LEAD_TICKS = 30;
 const HARVEST_ORBIT = 50;
 const HARVEST_SPREAD = 20;
 const HARVEST_REACH = 150;
+/**
+ * Charge: a ship loses BASE_DRAIN charge a second (its capacity is in seconds of this), times
+ * BATTLE_DRAIN while it sees an enemy, times 1 + (its network's size) / NETWORK_SCALE for
+ * coordinating with the rest of its network. A depot also loses up to FULL_DEPOT_DRAIN more a
+ * second the fuller it is. Below LOW_CHARGE of its capacity a ship wants to recharge (if its side
+ * has a dock here) until it's full. At zero it's depleted: it drifts, slowing by DEPLETED_DRAG a
+ * tick, drops out of its network, and loses DEPLETED_DAMAGE of its health a second.
+ */
+const BASE_DRAIN = 1 / TICK_RATE;
+const BATTLE_DRAIN = 2.5;
+const NETWORK_SCALE = 200;
+const FULL_DEPOT_DRAIN = 1 / TICK_RATE;
+const LOW_CHARGE = 0.3;
+const DEPLETED_DRAG = 0.995;
+const DEPLETED_DAMAGE = 0.01 / TICK_RATE;
+/** Only this many charging docks per side work in a hex (the first ones, by slot). */
+export const MAX_DOCKS = 4;
+/**
+ * A ship recharging waits at one of six berth spots round its dock, DOCK_BERTH beyond the dock's
+ * hull (which one by slot), slowing down within ARRIVE_SLOWDOWN of it; it charges within
+ * DOCK_REACH of the hull.
+ */
+const DOCK_BERTH = 30;
+const DOCK_REACH = 60;
+const ARRIVE_SLOWDOWN = 120;
 /** Distance between neighbouring cells of a fleet formation (and of the bot fleets' entry rows). */
 export const FORMATION_SPACING = 30;
 /** A ship sent to an edge aims this far past it, so it arrives at speed rather than easing in. */
@@ -275,6 +315,21 @@ export class HexSim {
   readonly exitEdge = new Int8Array(MAX_SHIPS);
   /** Solar energy each ship holds (depots). */
   readonly energy = new Float64Array(MAX_SHIPS);
+  /** Each ship's charge (see BASE_DRAIN). */
+  readonly charge = new Float64Array(MAX_SHIPS);
+  /** 1 while a ship wants to recharge: from when it falls below LOW_CHARGE until it's full. */
+  readonly recharging = new Uint8Array(MAX_SHIPS);
+
+  /**
+   * Each side's network size, for drain: the world sets it every step (all the ships connected to
+   * the flagship, or for a cut-off hex its own). -1: count this hex's ships.
+   */
+  readonly network: [number, number] = [-1, -1];
+  /**
+   * Where docks get their energy: the world sets this to draw from every depot in contact. It
+   * returns how much it gave (maybe less than asked). By default, a side's own depots here.
+   */
+  drawEnergy: (p: 0 | 1, amount: number) => number = (p, amount) => this.drawOwnEnergy(p, amount);
 
   /** Each player's waypoint, if set: idle ships fly there instead of to the center. */
   readonly hasWaypoint: [boolean, boolean] = [false, false];
@@ -314,6 +369,12 @@ export class HexSim {
   private readonly exits: number[] = [];
   /** Each side's solar depots here, in slot order (rebuilt every step). */
   private readonly solarDepots: [number[], number[]] = [[], []];
+  /** Each side's working charging docks here (at most MAX_DOCKS), in slot order (rebuilt every step). */
+  private readonly docks: [number[], number[]] = [[], []];
+  /** Each side's ships with charge that aren't depleted, counted at the start of the step. */
+  private readonly charged: [number, number] = [0, 0];
+  /** The tick each ship was last charged by a dock (one dock per ship per tick). */
+  private readonly chargedAt = new Int32Array(MAX_SHIPS).fill(-1);
 
   /**
    * `registry` is the world's ship registry, where this hex's ships get their global ids, and
@@ -371,11 +432,21 @@ export class HexSim {
     }
 
     this.grid.build(this.x, this.y, this.alive, this.count);
-    for (const p of [PLAYER, ENEMY] as const) this.solarDepots[p].length = 0;
+    for (const p of [PLAYER, ENEMY] as const) {
+      this.solarDepots[p].length = 0;
+      this.docks[p].length = 0;
+      this.charged[p] = 0;
+    }
     for (let i = 0; i < this.count; i++) {
-      if (this.alive[i] && CLASS_STATS[this.cls[i]!]!.energyCapacity > 0) this.solarDepots[this.team[i] as 0 | 1].push(i);
+      if (!this.alive[i]) continue;
+      const s = CLASS_STATS[this.cls[i]!]!, team = this.team[i] as 0 | 1;
+      if (s.energyCapacity > 0) this.solarDepots[team].push(i);
+      if (s.berths > 0 && this.charge[i]! > 0 && this.docks[team].length < MAX_DOCKS) this.docks[team].push(i);
+      if (s.chargeCap > 0 && this.charge[i]! > 0) this.charged[team]++;
     }
     for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
+
+    this.chargeAtDocks();
 
     // Ships that reached their edge this tick leave (unless something destroyed them first).
     for (let k = 0; k < this.exits.length; k += 2) {
@@ -486,6 +557,8 @@ export class HexSim {
     this.hp[i] = s.hp;
     this.cooldown[i] = s.cooldown;
     this.energy[i] = s.energy;
+    this.charge[i] = s.charge;
+    this.recharging[i] = s.recharging ? 1 : 0;
     this.gid[i] = s.gid;
     this.registry.move(s.gid, this.hexId, i);
     if (s.flagship) this.flagship[s.team as 0 | 1] = i;
@@ -520,6 +593,8 @@ export class HexSim {
     this.retarget[i] = 0;
     this.exitEdge[i] = -1;
     this.energy[i] = 0;
+    this.charge[i] = CLASS_STATS[c]!.chargeCap;
+    this.recharging[i] = 0;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
@@ -554,6 +629,8 @@ export class HexSim {
       hp: this.hp[i]!,
       cooldown: this.cooldown[i]!,
       energy: this.energy[i]!,
+      charge: this.charge[i]!,
+      recharging: this.recharging[i] === 1,
       edge,
       flagship: this.flagship[team] === i,
     });
@@ -591,6 +668,20 @@ export class HexSim {
     }
 
     if (this.cooldown[i]! > 0) this.cooldown[i]!--;
+
+    // Charge drains; at zero the ship is depleted and only drifts.
+    if (s.chargeCap > 0) {
+      let drain = BASE_DRAIN * (t >= 0 ? BATTLE_DRAIN : 1) * (1 + this.networkSize(team) / NETWORK_SCALE);
+      if (s.energyCapacity > 0) drain += (FULL_DEPOT_DRAIN * this.energy[i]!) / s.energyCapacity;
+      const c = Math.max(0, this.charge[i]! - drain);
+      this.charge[i] = c;
+      if (this.docks[team].length === 0) this.recharging[i] = 0;
+      else if (c < s.chargeCap * LOW_CHARGE) this.recharging[i] = 1;
+      if (c <= 0) {
+        this.drift(i, s);
+        return;
+      }
+    }
 
     // A flagship is flown by its player: it goes where it's steered and fires at whatever it sees
     // in range. A ship sent to an edge flies there, firing the same way.
@@ -673,6 +764,16 @@ export class HexSim {
         const v = this.orbit(i, gx, gy, ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD, s);
         dvx = v[0]!;
         dvy = v[1]!;
+      } else if (act === DO_RECHARGE) {
+        const d = this.nearestDock(i, team);
+        if (d >= 0 && d !== i) {
+          const [nx, ny] = EDGE_NORMALS[i % 6]!;
+          const off = CLASS_STATS[this.cls[d]!]!.radius + DOCK_BERTH;
+          const v = this.seek(i, x[d]! + nx * off, y[d]! + ny * off, s);
+          dvx = v[0]!;
+          dvy = v[1]!;
+        }
+        // A dock low on charge charges itself where it is.
       } else if (act === DO_HARVEST) {
         const b = s.solarRate > 0 ? this.nearestStar(i) : null;
         const v = b
@@ -759,6 +860,86 @@ export class HexSim {
     }
   }
 
+  /** A side's network size for drain (see `network`). */
+  private networkSize(team: 0 | 1): number {
+    return this.network[team] >= 0 ? this.network[team] : this.charged[team];
+  }
+
+  /** A depleted ship drifts, slowing, and loses health; it can still leave through an edge it was sent to. */
+  private drift(i: number, s: ClassStats): void {
+    this.damage(i, s.health * DEPLETED_DAMAGE);
+    if (!this.alive[i]) return;
+    this.vx[i]! *= DEPLETED_DRAG;
+    this.vy[i]! *= DEPLETED_DRAG;
+    this.x[i]! += this.vx[i]!;
+    this.y[i]! += this.vy[i]!;
+    const crossed = this.confine(i, false);
+    if (crossed >= 0) this.exits.push(i, crossed);
+  }
+
+  /** The nearest working charging dock of a side (the first, on a tie), or -1. */
+  private nearestDock(i: number, team: 0 | 1): number {
+    let best = -1, bestD2 = Infinity;
+    for (const d of this.docks[team]) {
+      if (!this.alive[d]) continue;
+      const dx = this.x[d]! - this.x[i]!, dy = this.y[d]! - this.y[i]!;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        best = d;
+        bestD2 = d2;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Each working dock charges up to its berths of its side's ships that want to recharge and are
+   * close enough, lowest charge first, paying energy through `drawEnergy`. If it gets less
+   * energy than it asked for, every ship gets the same share less charge.
+   */
+  private chargeAtDocks(): void {
+    for (const p of [PLAYER, ENEMY] as const) {
+      for (const d of this.docks[p]) {
+        if (!this.alive[d]) continue;
+        const ds = CLASS_STATS[this.cls[d]!]!;
+        const reach = ds.radius + DOCK_REACH;
+        const near: number[] = [];
+        for (let j = 0; j < this.count; j++) {
+          if (!this.alive[j] || this.team[j] !== p || !this.recharging[j] || this.chargedAt[j] === this.tick) continue;
+          const dx = this.x[j]! - this.x[d]!, dy = this.y[j]! - this.y[d]!;
+          if (dx * dx + dy * dy <= reach * reach) near.push(j);
+        }
+        if (near.length === 0) continue;
+        near.sort((a, b) => this.charge[a]! - this.charge[b]! || a - b);
+        const served = near.slice(0, ds.berths);
+        let want = 0;
+        for (const j of served) want += Math.min(ds.dockRate, CLASS_STATS[this.cls[j]!]!.chargeCap - this.charge[j]!);
+        const energy = want * ds.energyPerCharge;
+        const got = energy > 0 ? this.drawEnergy(p, energy) : 0;
+        const share = energy > 0 ? got / energy : 0;
+        for (const j of served) {
+          const cap = CLASS_STATS[this.cls[j]!]!.chargeCap;
+          this.chargedAt[j] = this.tick;
+          this.charge[j] = Math.min(cap, this.charge[j]! + Math.min(ds.dockRate, cap - this.charge[j]!) * share);
+          if (this.charge[j]! >= cap) this.recharging[j] = 0;
+        }
+      }
+    }
+  }
+
+  /** Takes up to `amount` energy from a side's own solar depots here, in slot order. Returns how much it took. */
+  drawOwnEnergy(p: 0 | 1, amount: number): number {
+    let left = amount;
+    for (const d of this.solarDepots[p]) {
+      if (left <= 0) break;
+      if (!this.alive[d]) continue;
+      const take = Math.min(left, this.energy[d]!);
+      this.energy[d]! -= take;
+      left -= take;
+    }
+    return amount - left;
+  }
+
   private readonly orbitOut = [0, 0];
 
   /**
@@ -778,6 +959,16 @@ export class HexSim {
     const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
     this.orbitOut[0] = (wx / wl) * sp;
     this.orbitOut[1] = (wy / wl) * sp;
+    return this.orbitOut;
+  }
+
+  /** The velocity that takes ship i to (gx, gy), slowing to a stop as it gets there. Returns a shared buffer. */
+  private seek(i: number, gx: number, gy: number, s: ClassStats): number[] {
+    const dx = gx - this.x[i]!, dy = gy - this.y[i]!;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    const sp = d > 1e-9 ? (s.speed * Math.min(1, d / ARRIVE_SLOWDOWN)) / d : 0;
+    this.orbitOut[0] = dx * sp;
+    this.orbitOut[1] = dy * sp;
     return this.orbitOut;
   }
 
@@ -822,7 +1013,14 @@ export class HexSim {
     const prog = this.programs[this.cls[i]!]!;
     for (let k = 0; k < prog.length; k += 2) {
       const c = prog[k]!;
-      if (c === IF_ALWAYS || (c === IF_ENEMY && t >= 0) || (c === IF_WAYPOINT && this.hasWaypoint[team])) return prog[k + 1]!;
+      if (
+        c === IF_ALWAYS ||
+        (c === IF_ENEMY && t >= 0) ||
+        (c === IF_WAYPOINT && this.hasWaypoint[team]) ||
+        (c === IF_LOW_CHARGE && this.recharging[i] === 1)
+      ) {
+        return prog[k + 1]!;
+      }
     }
     return DO_NOTHING;
   }
@@ -941,6 +1139,7 @@ export function stateHash(b: HexSim): number {
   mix(b.y);
   mix(b.hp);
   mix(b.energy);
+  mix(b.charge);
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]! ^ (b.gid[i]! << 1) ^ ((b.exitEdge[i]! + 1) << 24), 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasWaypoint[p] ? 1 : 0), 0x01000193);

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { makeArena } from "./arena";
 import { botEntry, botFleet } from "./bots";
-import { defaultFleet, emptyFleet, fleetCost, type Fleet } from "./fleet";
+import { defaultFleet, emptyFleet, fleetCost, startingFleet, type Fleet } from "./fleet";
 import { PLAYER, stateHash, type HexSim } from "./hexSim";
 import { coordKey } from "./map";
 import { Rng } from "./rng";
-import { HOME, World, type ScheduledInput, type WorldSetup } from "./world";
+import { HOME, STARTING_STORES, World, type ScheduledInput, type WorldSetup } from "./world";
 
 /**
  * Golden replays: fixed scenarios whose end state is recorded here. Refactors that must not
@@ -68,6 +68,18 @@ function moves(name: string, seed: number): Scenario {
   return { name, setup: { seed, radius: 1000, playerFleet: defaultFleet() }, inputs, untilBattleEnds: false };
 }
 
+/**
+ * The starting kit at full size for four minutes: the harvester fills the depot, fighters run
+ * low and recharge at the docks; the player sets a waypoint away from the docks and clears it.
+ */
+function kit(name: string, seed: number): Scenario {
+  const inputs: ScheduledInput[] = [
+    { to: HOME, kind: "waypoint", tick: 300, player: PLAYER, x: 1200, y: 1500 },
+    { to: HOME, kind: "clearWaypoint", tick: 4000, player: PLAYER },
+  ];
+  return { name, setup: { seed, radius: 3000, playerFleet: startingFleet(), stores: STARTING_STORES }, inputs, untilBattleEnds: false };
+}
+
 const allClasses: Fleet = { ...emptyFleet(), fighter: 15, rammer: 12 };
 
 const SCENARIOS: Scenario[] = [
@@ -78,6 +90,7 @@ const SCENARIOS: Scenario[] = [
   battle("fighters and rammers, seed 99", 99, allClasses),
   voyage("voyage, seed 11", 11, defaultFleet()),
   moves("moves, seed 13", 13),
+  kit("starting kit, seed 17", 17),
 ];
 
 /** stateHash plus velocity and heading, for a stricter check. */
@@ -118,16 +131,19 @@ const NO_FLAGSHIP = "mark,steer,waypoint";
 const NO_CLEAR = "clearWaypoint,mark,steer,waypoint"; // the marked ship was destroyed before the clear
 const HOME_ONLY = { hexes: "0,0", visited: "0,0" };
 const GOLDEN: Record<string, ReturnType<typeof play>["result"]> = {
-  "default fleet, seed 1": { hash: 2409061069, tick: 684, ...HOME_ONLY, alive: "0/13", applied: 7, kinds: NO_CLEAR },
-  "default fleet, seed 7": { hash: 1103324636, tick: 502, ...HOME_ONLY, alive: "20/0", applied: 6, kinds: NO_FLAGSHIP },
-  "default fleet, seed 42": { hash: 1994681582, tick: 696, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
-  "fighters and rammers, seed 3": { hash: 1902094384, tick: 672, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
+  "default fleet, seed 1": { hash: 1479342076, tick: 684, ...HOME_ONLY, alive: "0/13", applied: 7, kinds: NO_CLEAR },
+  "default fleet, seed 7": { hash: 771040077, tick: 502, ...HOME_ONLY, alive: "20/0", applied: 6, kinds: NO_FLAGSHIP },
+  "default fleet, seed 42": { hash: 901832977, tick: 696, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
+  "fighters and rammers, seed 3": { hash: 1644522016, tick: 672, ...HOME_ONLY, alive: "0/11", applied: 7, kinds: NO_CLEAR },
   // The player is wiped out; their flagship recovers alone in the empty hex next door.
-  "fighters and rammers, seed 99": { hash: 2027966621, tick: 607, hexes: "0,0 0,-1", visited: "0,0 0,-1", alive: "0/3 1/0", applied: 6, kinds: NO_FLAGSHIP },
+  "fighters and rammers, seed 99": { hash: 236421749, tick: 607, hexes: "0,0 0,-1", visited: "0,0 0,-1", alive: "0/3 1/0", applied: 6, kinds: NO_FLAGSHIP },
+  // No docks: the rammers that went north-east ran out of charge and died there (the hex was then dropped).
   "moves, seed 13": {
-    hash: 1171149539, tick: 7200, hexes: "0,0 1,-1 0,-1 1,0", visited: "0,0 1,-1 0,-1 1,0", alive: "12/0 10/0 6/0 13/0", applied: 5, kinds: "move,steer",
+    hash: 2277597437, tick: 7200, hexes: "0,0 0,-1 1,0", visited: "0,0 1,-1 0,-1 1,0", alive: "12/0 6/0 13/0", applied: 5, kinds: "move,steer",
   },
-  "voyage, seed 11": { hash: 693772606, tick: 7200, hexes: "0,0", visited: "0,0 1,0 1,-1", alive: "41/0", applied: 5, kinds: "steer" },
+  // No docks: the rammers ran out of charge first.
+  "voyage, seed 11": { hash: 1906156784, tick: 7200, hexes: "0,0", visited: "0,0 1,0 1,-1", alive: "31/0", applied: 5, kinds: "steer" },
+  "starting kit, seed 17": { hash: 2768304780, tick: 7200, ...HOME_ONLY, alive: "11/0", applied: 2, kinds: "clearWaypoint,waypoint" },
 };
 
 describe("golden replays", () => {

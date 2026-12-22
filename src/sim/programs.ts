@@ -15,6 +15,11 @@ export type Condition =
   | "enemyInSight"
   /** Its side has set a waypoint. */
   | "hasWaypoint"
+  /**
+   * It's low on charge (below 30%; it stays "low" until it's full again) and there's a charging
+   * dock of its side in the hex.
+   */
+  | "lowCharge"
   | "always";
 
 /** What a ship does. */
@@ -29,7 +34,9 @@ export type Action =
    * Harvesters: circle the nearest body in the hex that still holds what the class collects, and
    * collect it into a depot here. With nothing to harvest, circle the centre.
    */
-  | "harvest";
+  | "harvest"
+  /** Fly to the nearest charging dock of its side and stay by it until it's charged. */
+  | "recharge";
 
 export interface Rule {
   when: Condition;
@@ -38,14 +45,15 @@ export interface Rule {
 
 export type Program = readonly Rule[];
 
-export const CONDITIONS: readonly Condition[] = ["enemyInSight", "hasWaypoint", "always"];
-export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter", "harvest"];
+export const CONDITIONS: readonly Condition[] = ["enemyInSight", "hasWaypoint", "always", "lowCharge"];
+export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter", "harvest", "recharge"];
 
 /** Rules a program may have at most. */
 export const MAX_RULES = 16;
 
-/** Attack an enemy in sight; otherwise circle the waypoint, or else the centre. */
+/** Recharge when low; attack an enemy in sight; otherwise circle the waypoint, or else the centre. */
 export const DEFAULT_PROGRAM: Program = [
+  { when: "lowCharge", do: "recharge" },
   { when: "enemyInSight", do: "attack" },
   { when: "hasWaypoint", do: "orbitWaypoint" },
   { when: "always", do: "orbitCenter" },
@@ -53,14 +61,19 @@ export const DEFAULT_PROGRAM: Program = [
 
 /** Unarmed ships keep out of fights by default: they stay by the waypoint, or else the centre. */
 const STAY_PROGRAM: Program = [
+  { when: "lowCharge", do: "recharge" },
   { when: "hasWaypoint", do: "orbitWaypoint" },
   { when: "always", do: "orbitCenter" },
 ];
 
 /** Classes whose default isn't DEFAULT_PROGRAM. */
 export const CLASS_DEFAULT_PROGRAMS: Partial<Record<FleetClassId, Program>> = {
-  solarHarvester: [{ when: "always", do: "harvest" }],
+  solarHarvester: [
+    { when: "lowCharge", do: "recharge" },
+    { when: "always", do: "harvest" },
+  ],
   solarDepot: STAY_PROGRAM,
+  chargingDock: STAY_PROGRAM,
 };
 
 /** Programs for some classes; the rest run their class's default. */

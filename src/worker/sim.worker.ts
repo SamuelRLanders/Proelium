@@ -8,6 +8,7 @@ import { makeArena } from "../sim/arena";
 import { TICK_RATE } from "../sim/constants";
 import { PLAYER, type Input } from "../sim/hexSim";
 import { sameHex, type HexCoord } from "../sim/map";
+import { SHIP_CLASS_IDS, SHIP_CLASSES } from "../sim/shipClasses";
 import { HOME, World, type HexInput } from "../sim/world";
 import type { Frame, ToWorker } from "./protocol";
 
@@ -143,7 +144,10 @@ function post(): void {
   const arena = b?.arena ?? makeArena(w.radius);
   const n = b ? b.count : 0;
   const pos = new Float32Array(n * 4);
+  const charge = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
+    const cap = SHIP_CLASSES[SHIP_CLASS_IDS[b!.cls[i]!]!]!.charge ?? 0;
+    charge[i] = cap > 0 ? Math.round((255 * b!.charge[i]!) / cap) : 255;
     pos[i * 4] = b!.x[i]!;
     pos[i * 4 + 1] = b!.y[i]!;
     pos[i * 4 + 2] = b!.hx[i]!;
@@ -166,6 +170,7 @@ function post(): void {
     gid: b ? b.gid.slice(0, n) : new Int32Array(0),
     cls: b ? b.cls.slice(0, n) : new Uint8Array(0),
     alive: b ? b.alive.slice(0, n) : new Uint8Array(0),
+    charge,
     shots: Int32Array.from(shots),
     deaths: Float32Array.from(deaths),
     rams: Float32Array.from(rams),
@@ -181,7 +186,7 @@ function post(): void {
   deaths.length = 0;
   rams.length = 0;
   self.postMessage(frame, [
-    frame.pos.buffer, frame.team.buffer, frame.gid.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer,
+    frame.pos.buffer, frame.team.buffer, frame.gid.buffer, frame.cls.buffer, frame.alive.buffer, frame.charge.buffer, frame.shots.buffer,
     frame.deaths.buffer, frame.rams.buffer,
   ]);
 }

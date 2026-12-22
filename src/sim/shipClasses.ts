@@ -5,7 +5,7 @@
  * The numbers are first guesses, to be tuned in playtests.
  */
 
-export type ShipClassId = "flagship" | "fighter" | "rammer" | "solarHarvester" | "solarDepot";
+export type ShipClassId = "flagship" | "fighter" | "rammer" | "solarHarvester" | "solarDepot" | "chargingDock";
 
 /** Classes a fleet can be built from (the flagship is unique and not built). */
 export type FleetClassId = Exclude<ShipClassId, "flagship">;
@@ -42,6 +42,13 @@ export interface ShipClass {
   harvest?: { from: "star"; rate: number };
   /** Holds this much of something. */
   storage?: { of: "energy"; capacity: number };
+  /**
+   * Charge it holds when full, in seconds of base drain (see hexSim.ts). Every ship but the
+   * flagship has charge.
+   */
+  charge?: number;
+  /** Charging docks: how many ships it charges at once, charge given per second to each, and energy per unit of charge. */
+  dock?: { berths: number; rate: number; energyPerCharge: number };
 }
 
 export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
@@ -68,6 +75,7 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 2.4,
     radius: 7,
     attack: { kind: "laser", damage: 4, range: 180, cooldown: 0.5 },
+    charge: 180,
   },
   rammer: {
     id: "rammer",
@@ -80,6 +88,7 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     agility: 3.2,
     radius: 9,
     attack: { kind: "ram", damage: 16, selfDamage: 5, cooldown: 1 },
+    charge: 150,
   },
   solarHarvester: {
     id: "solarHarvester",
@@ -93,6 +102,7 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     radius: 12,
     attack: { kind: "none" },
     harvest: { from: "star", rate: 4 },
+    charge: 300,
   },
   solarDepot: {
     id: "solarDepot",
@@ -106,14 +116,29 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     radius: 14,
     attack: { kind: "none" },
     storage: { of: "energy", capacity: 2000 },
+    charge: 300,
+  },
+  chargingDock: {
+    id: "chargingDock",
+    name: "Charging dock",
+    role: "Charge",
+    description: "Recharges ships that come to it, a few at a time, using energy from depots in contact. At most 4 work in a hex.",
+    cost: 8,
+    health: 80,
+    speed: 20,
+    agility: 0.8,
+    radius: 16,
+    attack: { kind: "none" },
+    charge: 400,
+    dock: { berths: 3, rate: 10, energyPerCharge: 0.25 },
   },
 };
 
 /** Every class, in sim index order. */
-export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer", "solarHarvester", "solarDepot"];
+export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock"];
 
 /** Buildable classes, in display order. */
-export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer", "solarHarvester", "solarDepot"];
+export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer", "solarHarvester", "solarDepot", "chargingDock"];
 
 /** Buildable classes that fight. */
 export const COMBAT_CLASS_IDS: readonly FleetClassId[] = FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].attack.kind !== "none");

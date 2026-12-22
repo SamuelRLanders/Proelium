@@ -57,6 +57,8 @@ export interface Frame {
   gid: Int32Array;
   cls: Uint8Array;
   alive: Uint8Array;
+  /** Each ship's charge as a share of full, 0-255 (255 for ships that need none, like the flagship). */
+  charge: Uint8Array;
   /** [shooter, target] pairs since the previous frame. */
   shots: Int32Array;
   /** Ships destroyed since the previous frame: x, y, class, team. */

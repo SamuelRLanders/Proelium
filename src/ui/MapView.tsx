@@ -251,6 +251,8 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
                   // {describeShips(sel.ships!) || "no ships but the flagship"}
                   {sel.flagship ? " · flagship" : ""}
                   {(sel.energy ?? 0) > 0 ? ` · ${Math.floor(sel.energy!).toLocaleString("en-US")} energy stored` : ""}
+                  {(sel.lowCharge ?? 0) > 0 ? ` · ${sel.lowCharge} recharging` : ""}
+                  {(sel.depleted ?? 0) > 0 ? ` · ${sel.depleted} out of charge` : ""}
                   {(sel.enemies ?? 0) > 0 ? ` · ${sel.enemies} enemies` : ""}
                   {sel.battle ? " · battle" : ""}
                 </span>

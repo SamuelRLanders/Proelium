@@ -20,7 +20,7 @@ export function defaultFleet(): Fleet {
  * feed itself (see DESIGN.md: Milestone 3, starting kit).
  */
 export function startingFleet(): Fleet {
-  return { ...emptyFleet(), fighter: 6, solarHarvester: 1, solarDepot: 1 };
+  return { ...emptyFleet(), fighter: 6, solarHarvester: 1, solarDepot: 1, chargingDock: 2 };
 }
 
 export function fleetCost(fleet: Fleet): number {
