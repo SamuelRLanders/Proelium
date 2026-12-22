@@ -1,4 +1,5 @@
 import { EDGE_NORMALS, makeArena } from "./arena";
+import { generateBodies, type Body } from "./bodies";
 import { TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
@@ -126,6 +127,12 @@ export interface HexSummary {
   flagship: boolean;
 }
 
+/** What's in a hex the player has been to: its bodies as they are now. */
+export interface KnownHex {
+  at: HexCoord;
+  bodies: Pick<Body, "id" | "kind" | "type" | "amount" | "total" | "mix">[];
+}
+
 /** The player's view of the world, for the HUD and the map. */
 export interface WorldSummary {
   tick: number;
@@ -136,6 +143,8 @@ export interface WorldSummary {
   phaseHexes: HexCoord[];
   /** While the flagship is lost: ticks until it can recover (0: now). -1 while it's alive. */
   recoverIn: number;
+  /** Every hex the player has been to, with what's in it. */
+  known: KnownHex[];
 }
 
 export class World {
@@ -169,6 +178,9 @@ export class World {
   private readonly byKey = new Map<string, HexSim>();
   /** How many times each hex has started being simulated (for its seed). */
   private readonly visits = new Map<string, number>();
+  /** The bodies of every hex generated so far, by coordinate key, kept as harvesting leaves them. */
+  private readonly contents = new Map<string, { at: HexCoord; bodies: Body[] }>();
+  private nextBodyId = 0;
   private nextHexId = 0;
   private readonly programs: Programs | undefined;
   private pending: ScheduledInput[] = [];
@@ -205,6 +217,27 @@ export class World {
   /** The arena of the hex at `at`, or undefined if that hex isn't simulated (no ships in it). */
   hexAt(at: HexCoord): HexSim | undefined {
     return this.byKey.get(coordKey(at));
+  }
+
+  /**
+   * The stars and planets of the hex at `at`, generated the first time anyone asks (from the world
+   * seed and the coordinates, so the order doesn't matter), then kept as harvesting leaves them.
+   */
+  bodiesAt(at: HexCoord): Body[] {
+    const key = coordKey(at);
+    let entry = this.contents.get(key);
+    if (!entry) {
+      const bodies = generateBodies(this.seed, at, this.radius, at.q === HOME.q && at.r === HOME.r);
+      for (const b of bodies) b.id = this.nextBodyId++;
+      entry = { at: { q: at.q, r: at.r }, bodies };
+      this.contents.set(key, entry);
+    }
+    return entry.bodies;
+  }
+
+  /** The bodies of the hex at `at` if it has been generated (visited), else undefined. */
+  knownBodies(at: HexCoord): Body[] | undefined {
+    return this.contents.get(coordKey(at))?.bodies;
   }
 
   /** Where the hex with this arena is. */
@@ -313,6 +346,10 @@ export class World {
       hexes,
       phaseHexes: this.phaseHexes.map((at) => ({ q: at.q, r: at.r })),
       recoverIn: lost < 0 ? -1 : Math.max(0, lost + RECOVERY_TICKS - this.tick),
+      known: [...this.contents.values()].map(({ at, bodies }) => ({
+        at: { q: at.q, r: at.r },
+        bodies: bodies.map(({ id, kind, type, amount, total, mix }) => ({ id, kind, type, amount, total, mix: [...mix] })),
+      })),
     };
   }
 
@@ -445,7 +482,7 @@ export class World {
     const visit = this.visits.get(key) ?? 0;
     this.visits.set(key, visit + 1);
     const hex = new HexSim(
-      { seed: hexSeed(this.seed, at, visit), radius: this.radius, startTick: tick, ships, programs: this.programs },
+      { seed: hexSeed(this.seed, at, visit), radius: this.radius, startTick: tick, ships, programs: this.programs, bodies: this.bodiesAt(at) },
       this.registry,
       this.nextHexId++,
     );

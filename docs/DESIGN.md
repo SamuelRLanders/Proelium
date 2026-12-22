@@ -128,7 +128,7 @@ Exploration is about deciding which hex to move to next, using partial informati
 ### What can be found in a hex
 
 - **Planets and other orbital bodies:** harvested for materials; each body type has its own mix of materials.
-- **Stars:** harvested for solar energy.
+- **Stars:** harvested for solar energy. Stars run dry too, so a cut-off fleet can't live off one forever.
 - **Black holes:** dangerous; late-game source of gravitational energy.
 - **Relics:** random benefits, including information.
 - **Oddities and monuments:** rare fixed objects in space.
@@ -194,7 +194,8 @@ Gameplay uses five material categories, each defined by one behavior. Real eleme
 - A raw mix must be refined before use. A basic refinery turns a depot's mix into one chosen category, and the rest is lost.
 - Upgraded refineries keep some of the lost material and can refine into several categories at once.
 - **The skill:** store mixes from different sources in different depots, then refine each separately to get the most value.
-- Sources run dry over time, which forces the player to keep moving.
+- Sources run dry over time, which forces the player to keep moving. This includes stars.
+- A material depot holds refined stock plus at most one raw mix, from one source. A harvester fills a depot already holding its source's mix, or else one with no raw mix; with neither, it stops.
 - The more material a depot holds, the faster it uses charge.
 
 ### Where resources live
@@ -226,7 +227,7 @@ Expansion means a bigger fleet, more hexes and better technology. Fleet size has
 
 ### Natural limits on fleet size
 
-- **Charging:** every ship except the flagship must be recharged at charging docks. Each hex has a hard cap on charging docks, so a hex can only keep so many ships charged.
+- **Charging:** every ship except the flagship must be recharged at charging docks. A ship low on charge flies to a dock in its hex and stays by it until it's full; each dock charges only a few ships at a time. Each hex has a hard cap on charging docks, so a hex can only keep so many ships charged.
 - **Depletion:** a ship that runs out of charge slowly takes damage until it is destroyed. Repair ships cannot heal fast enough to keep depleted ships alive.
 - **Coordination overhead:** every ship in a network must stay in sync with every other ship, so charge drain grows with the size of the network. Splitting the fleet into separate squadron networks saves energy but gives up the bonuses of coordinating. A ship that runs out of charge drops out of the network and drifts.
 - **Heavy storage:** fuller depots use charge faster.
@@ -561,6 +562,22 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Map view (prototype) | A map over the battle (M or `map()`) shows the hexes where the player has ships, contact, battles, the hexes the phase rule wants left, and moves on their way. Opening it pauses the game; closing it resumes unless it was paused before. Moves and flagship recovery are ordered from it. | Undefined. | Strategic decisions need time to think; the battle view stays for flying. |
 | Start of the game (prototype) | The app opens straight into a new game: the default fleet around the flagship in hex (0, 0). The home star system and the fleet editor are removed. | A home star system with buildings, a fleet editor and battles launched from HQ. | The redesign has no structures and everything is a ship; the map is the game. |
 | No flagship, no contact | While the flagship is lost, no hex is connected: every order to a hex is ignored and the phase can't advance. | Undefined. | Connection is measured from the flagship's hex, so without one there is nothing to measure from. |
+
+### Milestone 3 (2026-12-22)
+
+| Topic | Decision | Replaced | Why |
+| --- | --- | --- | --- |
+| Recharging | Ships fly to a dock to recharge and hold by it until full; a dock charges a few ships at once. | A dock serving every ship in its hex (recommended). | More physical: where docks sit matters, and recharging takes ships out of the fight. |
+| Delivering materials | Harvesters deliver straight to a depot in the same hex: the one already holding their source's mix, or else one with no raw mix. No hauling. | Hauling by supply ships. | Simple; mixes stay separate as long as there are enough depots. |
+| Depot contents | A material depot holds refined stock plus at most one raw mix, from one source; refining turns the mix into stock in place. | One kind of contents per depot. | A single starting depot can hold the starting metals and still take a harvest. |
+| Starting kit | The flagship, a handful of fighters (6), 2 charging docks, 1 solar harvester, 1 solar depot (part full), 1 material harvester, 1 material depot (with some metals) and 1 refinery. | The default battle fleet (30 fighters, 10 rammers). | Start small and self-sufficient. |
+| Rammers | Not in the starting kit, and not buildable until discovered. | Available from the start. | New ship types come from blueprints (destroying one in the wild). |
+| Stars run dry | Stars hold a finite amount of energy and are used up by harvesting. | Stars that never run dry (recommended). | Otherwise a cut-off fleet with a dock and a solar harvester could last forever. |
+| Hex contents | Generated from the world seed and the hex's coordinates: maybe a star (about 45%), 0 to 3 planets of six types, each with its own mix. The home hex always has a star and a rocky planet. What's been harvested stays harvested. | Empty hexes. | Deterministic in any visiting order; the home guarantee makes the opening work. |
+| Move cost | Solar energy per ship moved, weighted by class (depots and harvesters cost more), paid from connected depots when ordered. The flagship flies free. | Free moves. | Big fleets cost more to move, as designed. |
+| Exotics (Milestone 3) | Harvested and stored only; their drain reduction comes with upgrades. | Reducing drain at once. | The design ties it to making ships lighter, which is an upgrade. |
+| Coordination overhead | Drain grows gently with the size of a ship's network: all connected ships are one network, and each cut-off hex is its own. | Undefined in code. | Splitting into squadron networks comes with squadrons. |
+| Bots (Milestone 3) | Still out of play; a debug action drops a bot fleet into a neighbouring hex for playtesting. | Bot fleets at each phase change. | Test battle drain and volatile depots without committing to bot rules yet. |
 
 ## Open questions and benched ideas
 

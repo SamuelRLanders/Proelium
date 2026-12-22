@@ -1,4 +1,5 @@
 import { confinePoint, EDGE_NORMALS, inArena, makeArena, spiral, type Arena } from "./arena";
+import type { Body } from "./bodies";
 import { MAX_SHIPS, TICK_RATE } from "./constants";
 import type { Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
@@ -46,6 +47,8 @@ export interface HexSetup {
   ships?: ShipPlacement[];
   /** Behavior programs for some ship classes; the rest run DEFAULT_PROGRAM. */
   programs?: Programs;
+  /** The stars and planets here (shared with the world, which keeps them between visits). */
+  bodies?: Body[];
 }
 
 export interface ShipPlacement {
@@ -279,6 +282,9 @@ export class HexSim {
   /** Every input applied so far, in order. Setup + this list (+ arrivals) is a full replay. */
   readonly inputLog: Input[] = [];
 
+  /** The stars and planets in this hex. */
+  readonly bodies: Body[];
+
   /** Seeded randomness for this hex (nothing draws from it yet). */
   readonly rng: Rng;
   private readonly grid: SpatialGrid;
@@ -305,6 +311,7 @@ export class HexSim {
     this.startTick = setup.startTick ?? 0;
     this.tick = this.startTick;
     this.rng = new Rng(setup.seed);
+    this.bodies = setup.bodies ?? [];
     this.grid = new SpatialGrid(this.width, this.height, GRID_CELL, MAX_SHIPS);
     this.target.fill(-1);
     this.exitEdge.fill(-1);

@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { SQRT3 } from "../sim/arena";
+import { bodyName, MATERIALS, STAR, type Body } from "../sim/bodies";
 import { TICK_RATE } from "../sim/constants";
 import { coordKey, edgeToward, hexCenter, neighbor, sameHex, type HexCoord } from "../sim/map";
 import { FLEET_CLASS_IDS, SHIP_CLASSES, type FleetClassId } from "../sim/shipClasses";
-import type { HexSummary, MoveCommand, WorldSummary } from "../sim/world";
+import type { HexSummary, KnownHex, MoveCommand, WorldSummary } from "../sim/world";
 
 type Props = {
   summary: WorldSummary;
@@ -34,6 +35,38 @@ function describeShips(counts: number[]): string {
     .join(", ");
 }
 
+/** One line about a body: "rocky planet · 3,400 left · metals 70%, volatiles 12%". */
+function describeBody(b: KnownHex["bodies"][number]): string {
+  const left = Math.round(b.amount).toLocaleString("en-US");
+  const pct = b.total > 0 ? Math.round((b.amount / b.total) * 100) : 0;
+  if (b.kind === STAR) return `${bodyName(b)} · ${pct}% left`;
+  const mix = b.mix
+    .map((m, k) => [m, MATERIALS[k]!] as const)
+    .filter(([m]) => m >= 0.05)
+    .sort((p, q) => q[0] - p[0])
+    .map(([m, name]) => `${name} ${Math.round(m * 100)}%`)
+    .join(", ");
+  return `${bodyName(b)} planet · ${left} left (${pct}%) · ${mix}`;
+}
+
+/** Small glyphs for a hex's bodies, in a row: a filled dot per star, a ring per planet. */
+function BodyGlyphs({ bodies, x, y }: { bodies: Pick<Body, "kind" | "amount" | "total">[]; x: number; y: number }) {
+  const step = 0.17;
+  const x0 = x - ((bodies.length - 1) * step) / 2;
+  return (
+    <>
+      {bodies.map((b, k) => {
+        const spent = b.total > 0 && b.amount <= 0;
+        return b.kind === STAR ? (
+          <circle key={k} className={spent ? "map-body spent" : "map-body star"} cx={x0 + k * step} cy={y} r={0.055} />
+        ) : (
+          <circle key={k} className={spent ? "map-body spent" : "map-body planet"} cx={x0 + k * step} cy={y} r={0.045} />
+        );
+      })}
+    </>
+  );
+}
+
 /**
  * The strategic map, opened over the battle (the game pauses while it's open). Shows the hexes
  * where the player has ships, whether they're in contact, battles, the hexes the phase rule wants
@@ -50,6 +83,8 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
   const [log, setLog] = useState<string[]>([]);
 
   const phaseKeys = useMemo(() => new Set(summary.phaseHexes.map(coordKey)), [summary]);
+  const known = useMemo(() => new Map(summary.known.map((k) => [coordKey(k.at), k])), [summary]);
+  const selKnown = selected ? known.get(coordKey(selected)) : undefined;
 
   // Every hex worth drawing: the player's, the phase's, and the neighbours of those in contact.
   const cells = useMemo(() => {
@@ -57,6 +92,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
     const add = (at: HexCoord) => out.set(coordKey(at), at);
     add(shown);
     for (const at of summary.phaseHexes) add(at);
+    for (const k of summary.known) add(k.at);
     for (const h of summary.hexes) {
       add(h.at);
       if (h.connected) for (let k = 0; k < 6; k++) add(neighbor(h.at, k));
@@ -89,7 +125,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
       setDest(dest && sameHex(dest, at) ? null : at);
       return;
     }
-    if (held.has(coordKey(at)) && !(selected && sameHex(selected, at))) select(at);
+    if ((held.has(coordKey(at)) || known.has(coordKey(at))) && !(selected && sameHex(selected, at))) select(at);
     else select(null);
   };
 
@@ -143,6 +179,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
               <polygon className={cls} points={hexPoints(c.x, c.y, 0.95)} />
               {phaseKeys.has(key) && <polygon className="map-hex-phase" points={hexPoints(c.x, c.y, 0.78)} />}
               <text className="map-coord" x={c.x} y={c.y - 0.52}>{label(at)}</text>
+              {known.has(key) && <BodyGlyphs bodies={known.get(key)!.bodies} x={c.x} y={c.y - 0.3} />}
               {h && (
                 h.connected ? (
                   <>
@@ -191,9 +228,20 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
           </span>
         )}
 
-        {selected && sel && (
+        {selected && (
           <div className="world-map-section">
             <span className="world-map-title"># hex {label(selected)}</span>
+            {selKnown &&
+              (selKnown.bodies.length === 0 ? (
+                <span className="battle-note">// empty space</span>
+              ) : (
+                selKnown.bodies.map((b) => <span key={b.id} className="battle-note">// {describeBody(b)}</span>)
+              ))}
+            {!sel && <span className="battle-note">// none of your ships are here</span>}
+          </div>
+        )}
+        {selected && sel && (
+          <div className="world-map-section">
             {!sel.connected ? (
               <span className="battle-note">// cut off: no contact. its ships keep doing what they were doing.</span>
             ) : (
@@ -252,7 +300,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
             )}
           </div>
         )}
-        {!sel && <span className="battle-note">// click a hex where you have ships</span>}
+        {!selected && <span className="battle-note">// click a hex to see what's there and what you have in it</span>}
 
         {log.length > 0 && (
           <div className="world-map-log">

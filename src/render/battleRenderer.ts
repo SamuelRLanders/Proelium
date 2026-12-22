@@ -1,4 +1,5 @@
 import { Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
+import { STAR } from "../sim/bodies";
 import { hexCenter, sameHex } from "../sim/map";
 import { SHIP_CLASS_IDS, SHIP_CLASSES } from "../sim/shipClasses";
 import type { Frame } from "../worker/protocol";
@@ -63,6 +64,8 @@ export class BattleRenderer {
   private readonly app = new Application();
   private readonly world = new Container();
   private readonly border = new Graphics();
+  /** Stars and planets, drawn under everything else. */
+  private readonly bodyLayer = new Graphics();
   private readonly ships = new Container();
   private readonly fx = new Graphics();
   private stars: StarLayer[] = [];
@@ -123,7 +126,7 @@ export class BattleRenderer {
     ];
     for (const layer of this.stars) this.app.stage.addChild(layer.sprite);
 
-    this.world.addChild(this.border, this.ships, this.fx);
+    this.world.addChild(this.bodyLayer, this.border, this.ships, this.fx);
     this.app.stage.addChild(this.world);
     this.app.ticker.add((ticker) => this.render(ticker.deltaMS));
   }
@@ -351,6 +354,19 @@ export class BattleRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
+    for (const b of f.bodies) {
+      ctx.beginPath();
+      ctx.arc(ox + b.x * m, oy + b.y * m, Math.max(1.5, b.radius * m), 0, Math.PI * 2);
+      if (b.kind === STAR) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
     for (const team of [0, 1] as const) {
       ctx.fillStyle = TEAM_CSS[team];
       for (let i = 0; i < f.count; i++) {
@@ -479,6 +495,7 @@ export class BattleRenderer {
       s.rotation = Math.atan2(f.pos[i * 4 + 2]!, -f.pos[i * 4 + 3]!); // models point up (-y)
     }
 
+    this.drawBodies(f);
     this.drawBorder(f);
 
     // Effects. Line widths are in screen pixels.
@@ -566,6 +583,31 @@ export class BattleRenderer {
    * The arena edge is invisible except near ships: each of the six edges is split into segments
    * whose brightness falls off with distance from the nearest ship.
    */
+  /**
+   * Stars glow, dimming as they're harvested; planets are faint discs with a thin arc around them
+   * showing how much is left.
+   */
+  private drawBodies(f: Frame): void {
+    const g = this.bodyLayer.clear();
+    const lw = 1 / this.cam.zoom;
+    for (const b of f.bodies) {
+      const left = b.total > 0 ? Math.max(0, b.amount / b.total) : 0;
+      if (b.kind === STAR) {
+        const glow = 0.25 + 0.75 * left;
+        g.circle(b.x, b.y, b.radius * 3).fill({ color: 0xffffff, alpha: 0.03 * glow });
+        g.circle(b.x, b.y, b.radius * 2).fill({ color: 0xffffff, alpha: 0.06 * glow });
+        g.circle(b.x, b.y, b.radius * 1.35).fill({ color: 0xffffff, alpha: 0.12 * glow });
+        g.circle(b.x, b.y, b.radius).fill({ color: 0xffffff, alpha: 0.2 + 0.7 * left });
+      } else {
+        g.circle(b.x, b.y, b.radius).fill({ color: 0xffffff, alpha: 0.07 }).stroke({ width: lw, color: 0xffffff, alpha: 0.45 });
+        if (left > 0) {
+          const r = b.radius + 6 * lw;
+          g.moveTo(b.x, b.y - r).arc(b.x, b.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left).stroke({ width: lw, color: 0xffffff, alpha: 0.3 });
+        }
+      }
+    }
+  }
+
   private drawBorder(f: Frame): void {
     const verts = hexVertices(f);
     const cx = f.width / 2, cy = f.height / 2, apothem = f.width / 2, R = f.radius;

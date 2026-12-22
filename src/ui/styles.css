@@ -336,6 +336,10 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
 .map-enemy { font-size: 0.2px; fill: var(--enemy); }
 .map-battle { fill: var(--white); }
 .map-cut { font-size: 0.17px; fill: var(--term-muted); }
+.map-body { pointer-events: none; }
+.map-body.star { fill: rgba(255, 255, 255, 0.85); }
+.map-body.planet { fill: none; stroke: rgba(255, 255, 255, 0.7); stroke-width: 0.018; }
+.map-body.spent { fill: none; stroke: rgba(255, 255, 255, 0.25); stroke-width: 0.012; stroke-dasharray: 0.02 0.02; }
 .map-move line { stroke: var(--code-blue); stroke-width: 0.03; }
 .map-move polygon { fill: var(--code-blue); }
 .map-move text { font-size: 0.16px; fill: var(--code-blue); }

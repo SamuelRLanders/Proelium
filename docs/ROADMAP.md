@@ -83,7 +83,7 @@ The nomadic loop: harvest, build, run dry, move on.
 
 - [ ] Charge on every ship except the flagship; charging docks with a hard cap per hex; depletion damage; faster drain in battle.
 - [ ] Cut-off fleets now run down their charge, which makes them a clock.
-- [ ] Celestial bodies in hexes (planets with material mixes, stars), which deplete over time.
+- [x] Celestial bodies in hexes (planets with material mixes, stars), which deplete over time ([src/sim/bodies.ts](../src/sim/bodies.ts)). Generated per hex from the seed; the world keeps them between visits. (Depletion arrives with harvesters.)
 - [ ] Material harvester, material depot, basic refinery (raw mix → one chosen category), solar harvester and solar depot.
 - [ ] Five material categories with their behaviors: volatile depots explode when hit, radioactives decay, biomass grows in charged containment, exotics reduce drain.
 - [ ] Spending from anywhere in connected territory: building a ship or paying for a move draws on any connected depot; cut-off stores are unavailable. Fuller depots drain more charge.

@@ -1,3 +1,4 @@
+import type { Body } from "../sim/bodies";
 import type { HexCoord } from "../sim/map";
 import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
 
@@ -69,4 +70,8 @@ export interface Frame {
   lastSeq: number;
   /** The player's view of the whole world: their hexes, the phase, flagship recovery. */
   world: WorldSummary;
+  /** The stars and planets in the shown hex. */
+  bodies: FrameBody[];
 }
+
+export type FrameBody = Pick<Body, "id" | "kind" | "type" | "x" | "y" | "radius" | "amount" | "total">;

@@ -173,6 +173,9 @@ function post(): void {
     flagship: b ? b.flagship[PLAYER] : -1,
     lastSeq,
     world: w.summary(),
+    bodies: (b?.bodies ?? w.knownBodies(shownAt) ?? []).map(({ id, kind, type, x, y, radius, amount, total }) => ({
+      id, kind, type, x, y, radius, amount, total,
+    })),
   };
   shots.length = 0;
   deaths.length = 0;
