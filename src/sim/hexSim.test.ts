@@ -439,26 +439,18 @@ describe("HexSim", () => {
     });
   });
 
-  describe("yielding", () => {
-    it("ends the battle at once with the other side winning, and replays", () => {
-      const inputs: Input[] = [{ kind: "yield", tick: 150, player: PLAYER }];
-      const a = run(setup(), inputs, 3000);
-      expect(a.phase).toBe("over");
-      expect(a.winner).toBe(ENEMY);
-      expect(a.yielded).toBe(PLAYER);
-      expect(a.tick).toBe(151);
-      expect(a.aliveCount[PLAYER]).toBeGreaterThan(0);
-      const b = run(setup(), a.inputLog, 3000);
-      expect(stateHash(b)).toBe(stateHash(a));
-    });
-
-    it("can't yield before the enemy arrives", () => {
-      const b = new HexSim(setup());
-      b.queue({ kind: "yield", tick: 0, player: PLAYER });
-      b.step();
-      expect(b.phase).toBe("approach");
-      expect(b.yielded).toBe(-1);
-    });
+  it("replays exactly from its input log", () => {
+    const inputs: Input[] = [
+      { kind: "steer", tick: 5, player: PLAYER, dx: 1, dy: 1 },
+      { kind: "waypoint", tick: 30, player: PLAYER, x: 400, y: 900 },
+      { kind: "mark", tick: 120, player: PLAYER, gid: 45 },
+      { kind: "steer", tick: 150, player: PLAYER, dx: 0, dy: 0 },
+    ];
+    const a = run(setup(), inputs, 3000);
+    expect(a.inputLog.length).toBe(4);
+    const b = run(setup(), a.inputLog, 3000);
+    expect(stateHash(b)).toBe(stateHash(a));
+    expect(b.tick).toBe(a.tick);
   });
 
   describe("global ids", () => {

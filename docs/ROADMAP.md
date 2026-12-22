@@ -48,11 +48,14 @@ The first taste of the new game: inside one hex, flying the flagship with a flee
 - [ ] More default behaviors: follow the flagship, guard the center, patrol the edge (deferred until they have something to do).
 - [x] Flagship powers: mark an enemy ship (every ship that sees it attacks it) and set waypoints. The special weapon is deferred: a plain laser for now.
 - [x] Start the new roster: Flagship, Fighter and Rammer, replacing the old classes (stats are first guesses).
-- [ ] A bot fleet enters the hex and fights. Battle ends when one side has no ships.
-- [ ] Global pause.
+- [x] A bot fleet enters the hex and fights. Battle ends when one side has no ships.
+- [x] Global pause. While paused the camera is free, and clicks still mark enemies and set waypoints.
+- [x] Remove yield (retreat replaces it later).
 - [x] Remove the deploy phase. Ships exist in the hex from the start.
 
 **Question:** is flying a flagship among a semi-autonomous fleet fun, and do battles still read clearly with the camera following the flagship?
+
+**Done (2026-12-21), apart from the deferred default behaviors.** The flagship is flown with the cursor (a dead zone holds it still) rather than the keyboard; the special weapon waits, so the flagship has a plain laser. The fleet runs one default program (attack in sight, else circle the waypoint or centre) through the rule-list engine; follow, guard and patrol defaults come once harvesting and moves give them a purpose. Yield was removed (retreat replaces it later). The question above is for playtesting now.
 
 ## Milestone 2: The world: a hex map, moves and phases
 

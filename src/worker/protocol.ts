@@ -14,8 +14,11 @@ export type ToWorker =
    * moves: the worker passes on at most one change per tick.
    */
   | { type: "steer"; dx: number; dy: number }
-  /** During battle, give up: the enemy wins. */
-  | { type: "yield"; seq: number }
+  /**
+   * Pause or resume the whole game: no ticks run while paused. Inputs sent meanwhile apply on the
+   * first tick after resuming.
+   */
+  | { type: "pause"; paused: boolean }
   /** Playback speed: sim ticks run this many times faster than real time. Not a sim input. */
   | { type: "speed"; value: number }
   | { type: "stop" };
@@ -26,8 +29,6 @@ export interface Frame {
   tick: number;
   phase: Phase;
   winner: number;
-  /** The player who yielded, or -1. */
-  yielded: number;
   /** Tick the battle phase began (-1 until then). */
   battleStartTick: number;
   /** Real milliseconds per sim tick at the current playback speed (for interpolation). */
@@ -58,6 +59,6 @@ export interface Frame {
   aliveCount: [number, number];
   /** Slot of the human player's flagship, or -1 once it's destroyed. */
   flagship: number;
-  /** Highest request seq (waypoint, mark, yield) the worker has passed on to the sim. */
+  /** Highest request seq (waypoint, mark) the worker has passed on to the sim. */
   lastSeq: number;
 }

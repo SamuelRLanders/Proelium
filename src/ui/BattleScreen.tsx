@@ -7,7 +7,6 @@ import { SQRT3 } from "../sim/arena";
 import { fleetCost, type Fleet } from "../sim/fleet";
 import { BattleClient } from "../worker/battleClient";
 import type { Frame } from "../worker/protocol";
-import { Comment, TerminalDialog } from "./TerminalDialog";
 
 type Props = {
   fleet: Fleet;
@@ -38,8 +37,6 @@ export function BattleScreen({ fleet, onHome }: Props) {
 interface Hud {
   phase: Phase;
   winner: number;
-  /** The player who yielded, or -1. */
-  yielded: number;
   /** Whole seconds the battle lasted (only filled in once it's over). */
   elapsed: number;
   alive: [number, number];
@@ -90,16 +87,25 @@ function makeSetup(fleet: Fleet): WorldSetup {
   return { hexes: [{ at: { q: 0, r: 0 }, setup }] };
 }
 
-function toHud(frame: Frame): Hud {
+/**
+ * Orders sent to the sim but not yet taken up, with the request seq that acknowledges them:
+ * shown at once (even while paused) instead of what the last frame says.
+ */
+interface Intents {
+  waypoint?: { seq: number; value: Point | null };
+  /** The marked slot, or -1 for a cleared mark. */
+  mark?: { seq: number; value: number };
+}
+
+function toHud(frame: Frame, intents: Intents): Hud {
   const over = frame.phase === "over";
   return {
     phase: frame.phase,
     winner: frame.winner,
-    yielded: frame.yielded,
     elapsed: over && frame.battleStartTick >= 0 ? Math.floor((frame.tick - frame.battleStartTick) / TICK_RATE) : 0,
     alive: frame.aliveCount,
-    hasWaypoint: frame.waypoint !== null,
-    hasMark: frame.mark >= 0,
+    hasWaypoint: intents.waypoint ? intents.waypoint.value !== null : frame.waypoint !== null,
+    hasMark: intents.mark ? intents.mark.value >= 0 : frame.mark >= 0,
   };
 }
 
@@ -137,8 +143,10 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   const hudAtRef = useRef(0);
   const speedRef = useRef(speed);
   const [hud, setHudState] = useState<Hud | null>(null);
-  /** The yield confirmation is open. */
-  const [confirmYield, setConfirmYield] = useState(false);
+  /** The whole game is paused: the camera is free, and clicks still mark and set waypoints. */
+  const [paused, setPausedState] = useState(false);
+  const pausedRef = useRef(false);
+  const intentsRef = useRef<Intents>({});
 
   /** Pointers currently down on the battlefield, in host pixels (two of them = pinch). */
   const pointersRef = useRef(new Map<number, Point>());
@@ -164,6 +172,48 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     setHudState(next);
   }, []);
 
+  /** Drops the orders this frame acknowledges, shows the rest, and returns the HUD state for it. */
+  const syncIntents = useCallback((frame: Frame): Hud => {
+    const it = intentsRef.current;
+    if (it.waypoint && it.waypoint.seq <= frame.lastSeq) it.waypoint = undefined;
+    if (it.mark && it.mark.seq <= frame.lastSeq) it.mark = undefined;
+    rendererRef.current?.setIntent({ waypoint: it.waypoint?.value, mark: it.mark?.value });
+    return toHud(frame, it);
+  }, []);
+
+  /** After an order: show it now, without waiting for a frame (none come while paused). */
+  const showOrders = useCallback(() => {
+    const f = frameRef.current;
+    if (f) setHud(syncIntents(f));
+  }, [setHud, syncIntents]);
+
+  const orderWaypoint = useCallback((p: Point | null) => {
+    const client = clientRef.current;
+    if (!client) return;
+    intentsRef.current.waypoint = { seq: client.setWaypoint(p), value: p };
+    showOrders();
+  }, [showOrders]);
+
+  /** Marks the enemy ship in this slot, or with -1 clears the mark. */
+  const orderMark = useCallback((slot: number) => {
+    const client = clientRef.current, f = frameRef.current;
+    if (!client || !f) return;
+    intentsRef.current.mark = { seq: client.mark(slot >= 0 ? f.gid[slot]! : null), value: slot };
+    showOrders();
+  }, [showOrders]);
+
+  const togglePause = useCallback(() => {
+    const f = frameRef.current;
+    if (!f || f.phase === "over") return;
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    clientRef.current?.setPaused(next);
+    // Paused, the camera is free to look around; resumed, it snaps back to the flagship.
+    rendererRef.current?.setFree(next);
+    updateSteer();
+    setPausedState(next);
+  }, [updateSteer]);
+
   // Start the renderer, then the sim worker. Cleans up both on unmount.
   useEffect(() => {
     const host = hostRef.current!;
@@ -180,7 +230,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         frameRef.current = frame;
         r.setFrame(frame);
         updateSteer(); // whether the camera follows the flagship can change with any frame
-        const next = toHud(frame);
+        const next = syncIntents(frame);
         const prev = hudRef.current;
         // Ship counts change constantly in battle: refresh them at most 4x a second.
         if (!prev || !sameHud(prev, next, true) || (!sameHud(prev, next, false) && performance.now() - hudAtRef.current > 250)) {
@@ -281,12 +331,12 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
     if (wasPress && e.type === "pointerup" && frameRef.current && frameRef.current.phase !== "over") {
       // A click (not a drag): mark the enemy ship under it, or else send the fleet there.
       const s = local(e, e.currentTarget);
-      const r = rendererRef.current, client = clientRef.current, frame = frameRef.current;
+      const r = rendererRef.current;
       const enemy = r ? r.pickEnemy(s.x, s.y) : -1;
-      if (enemy >= 0) client?.mark(frame.gid[enemy]!);
+      if (enemy >= 0) orderMark(enemy);
       else {
         const p = r?.screenToWorld(s.x, s.y);
-        if (p) client?.setWaypoint(p);
+        if (p) orderWaypoint(p);
       }
     }
     if (pointersRef.current.size === 1 && gestureRef.current === "pinch") {
@@ -345,6 +395,13 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return; // the speed slider has its own arrow keys
+      // Space pauses, unless a focused button would take it as a press.
+      if (e.code === "Space") {
+        if (e.target instanceof HTMLElement && e.target.closest("button, textarea, select")) return;
+        e.preventDefault();
+        if (!e.repeat) togglePause();
+        return;
+      }
       const dir = PAN_KEYS[e.key.toLowerCase()];
       if (dir) {
         e.preventDefault();
@@ -366,12 +423,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, []);
-
-  // The battle ended while the yield confirmation was open: nothing left to yield.
-  useEffect(() => {
-    if (over) setConfirmYield(false);
-  }, [over]);
+  }, [togglePause]);
 
   const fleetEmpty = fleetCost(fleet) === 0;
 
@@ -393,7 +445,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
 
       {hud && (
         <div className="battle-clock">
-          <span className="battle-phase"># {approaching ? "inbound" : over ? "ended" : "battle"}</span>
+          <span className="battle-phase"># {over ? "ended" : paused ? "paused" : approaching ? "inbound" : "battle"}</span>
           <span className="battle-counts" aria-live="off">
             <span className="count-you">{hud.alive[PLAYER]}</span>
             <span className="count-sep">vs</span>
@@ -402,22 +454,22 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
           {!over && (
             <div className="battle-action">
               {hud.hasMark && (
-                <button type="button" className="code-btn" onClick={() => clientRef.current?.mark(null)} title="Clear the marked enemy">
+                <button type="button" className="code-btn" onClick={() => orderMark(-1)} title="Clear the marked enemy">
                   clear_mark()
                 </button>
               )}
               {hud.hasWaypoint && (
-                <button type="button" className="code-btn" onClick={() => clientRef.current?.setWaypoint(null)} title="Clear the waypoint">
+                <button type="button" className="code-btn" onClick={() => orderWaypoint(null)} title="Clear the waypoint">
                   clear_waypoint()
                 </button>
               )}
               {!hud.hasMark && !hud.hasWaypoint && <span className="battle-note">// click an enemy to mark it, or the map to set a waypoint</span>}
             </div>
           )}
-          {hud.phase === "battle" && (
+          {!over && (
             <div className="battle-action">
-              <button type="button" className="code-btn code-btn-danger" onClick={() => setConfirmYield(true)} title="Give up this battle">
-                yield()
+              <button type="button" className="code-btn" onClick={togglePause} title={paused ? "Resume (Space)" : "Pause (Space)"} aria-pressed={paused}>
+                {paused ? "resume()" : "pause()"}
               </button>
             </div>
           )}
@@ -446,31 +498,14 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
         onPointerMove={onMinimapPointer}
       />
 
-      {approaching && (
+      {paused && !over ? (
+        <p className="battle-hint">// paused: drag, WASD or the minimap to look around; click an enemy to mark it or the map to set a waypoint. space resumes.</p>
+      ) : approaching && (
         <p className="battle-hint">
           {fleetEmpty
             ? "// your fleet is empty: your flagship fights alone. move the cursor away from it to fly."
             : "// move the cursor away from your flagship to fly toward it; bring it back near to hold still."}
         </p>
-      )}
-
-      {confirmYield && (
-        <TerminalDialog
-          title="yield"
-          onClose={() => setConfirmYield(false)}
-          actions={[
-            {
-              name: "confirm_yield",
-              run: () => {
-                clientRef.current?.yieldBattle();
-                setConfirmYield(false);
-              },
-            },
-            { name: "keep_fighting", run: () => setConfirmYield(false) },
-          ]}
-        >
-          <Comment>give up this battle? the enemy wins and it counts as a defeat.</Comment>
-        </TerminalDialog>
       )}
 
       {over && (
@@ -479,9 +514,7 @@ function BattleView({ fleet, onHome, onRestart, speed, onSpeed }: ViewProps) {
             <p className="term-comment"># battle over · {formatTime(hud.elapsed)}</p>
             <h2 className="result-title">{hud.winner === PLAYER ? "Victory" : hud.winner === ENEMY ? "Defeat" : "Draw"}</h2>
             <p className="term-comment">
-              {hud.yielded === PLAYER
-                ? `// you yielded · ${hud.alive[PLAYER]} of your ships withdrew`
-                : `// ${hud.alive[PLAYER]} of your ships survived · ${hud.alive[ENEMY]} enemy ships left`}
+              {`// ${hud.alive[PLAYER]} of your ships survived · ${hud.alive[ENEMY]} enemy ships left`}
             </p>
             <div className="term-actions">
               <button type="button" className="code-btn" onClick={onRestart}>

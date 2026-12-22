@@ -23,6 +23,12 @@ const PICK_SLOP_PX = 10;
 /** Keyboard panning speed, screen pixels per second. */
 const KEY_PAN_SPEED = 900;
 
+/** Orders not yet taken up by the sim: a waypoint (null: cleared) and a marked slot (-1: cleared). */
+export interface Intent {
+  waypoint?: { x: number; y: number } | null;
+  mark?: number;
+}
+
 interface Beam {
   from: number;
   to: number;
@@ -79,6 +85,8 @@ export class BattleRenderer {
   private camReady = false;
   /** The UI has freed the camera from the flagship (e.g. while paused). */
   private free = false;
+  /** Orders the sim hasn't taken up yet, shown in place of the frame's (see setIntent). */
+  private intent: Intent = {};
   private readonly keysHeld = new Set<string>();
   private minimap: HTMLCanvasElement | null = null;
   /** Per-segment brightness of each of the arena's six edges. */
@@ -198,6 +206,24 @@ export class BattleRenderer {
   get following(): boolean {
     const f = this.curr;
     return !!f && !this.free && f.phase !== "over" && f.flagship >= 0 && f.alive[f.flagship] === 1;
+  }
+
+  /**
+   * Shows a waypoint or mark the player has just ordered before the sim takes it up (at once,
+   * even while paused). A field left undefined shows the frame's own.
+   */
+  setIntent(intent: Intent): void {
+    this.intent = intent;
+  }
+
+  private shownWaypoint(f: Frame): { x: number; y: number } | null {
+    return this.intent.waypoint !== undefined ? this.intent.waypoint : f.waypoint;
+  }
+
+  /** Slot of the marked enemy to draw, or -1. */
+  private shownMark(f: Frame): number {
+    const m = this.intent.mark !== undefined ? this.intent.mark : f.mark;
+    return m >= 0 && m < f.count && f.alive[m] ? m : -1;
   }
 
   /** Frees the camera from the flagship (drag, keys and minimap pan it), or locks it back on. */
@@ -330,14 +356,15 @@ export class BattleRenderer {
     const halfW = this.screenW / 2 / this.cam.zoom, halfH = this.screenH / 2 / this.cam.zoom;
     const x0 = Math.max(0, this.cam.x - halfW), y0 = Math.max(0, this.cam.y - halfH);
     const x1 = Math.min(f.width, this.cam.x + halfW), y1 = Math.min(f.height, this.cam.y + halfH);
-    if (f.mark >= 0 && f.alive[f.mark]) {
-      const mx = ox + this.interp[f.mark * 2]! * m, my = oy + this.interp[f.mark * 2 + 1]! * m;
+    const mark = this.shownMark(f), waypoint = this.shownWaypoint(f);
+    if (mark >= 0) {
+      const mx = ox + this.interp[mark * 2]! * m, my = oy + this.interp[mark * 2 + 1]! * m;
       ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
       ctx.lineWidth = 1;
       ctx.strokeRect(mx - 3.5, my - 3.5, 7, 7);
     }
-    if (f.waypoint) {
-      const tx = ox + f.waypoint.x * m, ty = oy + f.waypoint.y * m;
+    if (waypoint) {
+      const tx = ox + waypoint.x * m, ty = oy + waypoint.y * m;
       ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -447,10 +474,11 @@ export class BattleRenderer {
     // Effects. Line widths are in screen pixels.
     const g = this.fx.clear();
     const lw = 1 / zoom;
-    if (f.waypoint) this.drawWaypoint(g, f.waypoint.x, f.waypoint.y, zoom, now);
-    if (f.mark >= 0 && f.alive[f.mark]) {
-      const r = SHIP_CLASSES[SHIP_CLASS_IDS[f.cls[f.mark]!]!].radius * shipScale;
-      this.drawMark(g, this.interp[f.mark * 2]!, this.interp[f.mark * 2 + 1]!, r, zoom, now);
+    const waypoint = this.shownWaypoint(f), mark = this.shownMark(f);
+    if (waypoint) this.drawWaypoint(g, waypoint.x, waypoint.y, zoom, now);
+    if (mark >= 0) {
+      const r = SHIP_CLASSES[SHIP_CLASS_IDS[f.cls[mark]!]!].radius * shipScale;
+      this.drawMark(g, this.interp[mark * 2]!, this.interp[mark * 2 + 1]!, r, zoom, now);
     }
     this.beams = this.beams.filter((b) => now - b.born < BEAM_LIFE_MS && b.from < f.count && b.to < f.count);
     for (const b of this.beams) {

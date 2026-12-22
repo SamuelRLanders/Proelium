@@ -36,9 +36,9 @@ export class BattleClient {
     this.send({ type: "steer", dx, dy });
   }
 
-  /** During battle, gives up: the enemy wins. */
-  yieldBattle(): void {
-    this.send({ type: "yield", seq: ++this.seq });
+  /** Pauses or resumes the whole game. */
+  setPaused(paused: boolean): void {
+    this.send({ type: "pause", paused });
   }
 
   /** Playback speed multiplier (1 = real time). */

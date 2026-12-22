@@ -110,14 +110,7 @@ export interface ClearMarkInput {
   player: number;
 }
 
-/** During battle, a player gives up: the battle ends at once and the other side wins. */
-export interface YieldInput {
-  kind: "yield";
-  tick: number;
-  player: number;
-}
-
-export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput | YieldInput;
+export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput;
 
 const RAM = 0, LASER = 1;
 
@@ -209,8 +202,6 @@ export class HexSim {
   phase: Phase = "approach";
   /** Set when phase is "over": the winning player, or -1 for a draw. */
   winner = -1;
-  /** The player who yielded, or -1. */
-  yielded = -1;
   /** Tick the battle phase began (-1 until then). */
   battleStartTick = -1;
   /** Each side's flagship slot, or -1 (none, or destroyed). */
@@ -319,11 +310,6 @@ export class HexSim {
     while (this.pending.length > 0 && this.pending[0]!.tick === this.tick) {
       const input = this.pending.shift()!;
       if (this.apply(input)) this.inputLog.push(input);
-      // A yield ends the battle on the spot: nothing else happens this tick.
-      if (this.yielded >= 0) {
-        this.tick++;
-        return;
-      }
     }
 
     if (this.phase === "approach" && this.tick >= this.enemyArrivalTick) {
@@ -378,12 +364,6 @@ export class HexSim {
         this.steerY[p] = sy;
         return true;
       }
-      case "yield":
-        if (this.phase !== "battle") return false;
-        this.yielded = p;
-        this.winner = p === PLAYER ? ENEMY : PLAYER;
-        this.phase = "over";
-        return true;
       default:
         return false;
     }
@@ -765,6 +745,5 @@ export function stateHash(b: HexSim): number {
     const w = new Uint32Array(new Float64Array([b.waypointX[p], b.waypointY[p], b.steerX[p], b.steerY[p], b.mark[p]]).buffer);
     for (const v of w) h = Math.imul(h ^ v, 0x01000193);
   }
-  h = Math.imul(h ^ (b.yielded + 1), 0x01000193);
   return h >>> 0;
 }

@@ -16,6 +16,8 @@ const MAX_SPEED = 4;
 
 /** Playback speed multiplier: only changes how often ticks run, never what they compute. */
 let speed = 1;
+/** No ticks run while paused. */
+let paused = false;
 let world: World | null = null;
 /** The hex the player is in, which the renderer shows: for now the world's first hex. */
 let battle: HexSim | null = null;
@@ -45,6 +47,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       world = new World(msg.setup);
       battle = world.hexes[0]!;
       lastSeq = 0;
+      paused = false;
       steerWanted.dx = steerWanted.dy = steerSent.dx = steerSent.dy = 0;
       acc = 0;
       last = performance.now();
@@ -72,9 +75,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       steerWanted.dx = msg.dx;
       steerWanted.dy = msg.dy;
       break;
-    case "yield":
-      lastSeq = msg.seq;
-      if (battle && battle.phase === "battle") send({ kind: "yield", player: PLAYER });
+    case "pause":
+      paused = msg.paused;
+      // Time spent paused doesn't count toward the next ticks.
+      last = performance.now();
+      acc = 0;
       break;
     case "speed":
       speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, msg.value));
@@ -88,7 +93,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
 };
 
 function loop(): void {
-  if (!world || !battle) return;
+  if (!world || !battle || paused) return;
   const now = performance.now();
   acc += now - last;
   last = now;
@@ -129,7 +134,6 @@ function post(): void {
     tick: b.tick,
     phase: b.phase,
     winner: b.winner,
-    yielded: b.yielded,
     battleStartTick: b.battleStartTick,
     tickMs: TICK_MS / speed,
     waypoint: b.hasWaypoint[PLAYER] ? { x: b.waypointX[PLAYER], y: b.waypointY[PLAYER] } : null,
