@@ -175,7 +175,7 @@ export class BattleRenderer {
     for (let k = 0; k < frame.shots.length; k += 2) {
       const from = frame.shots[k]!;
       const attack = SHIP_CLASSES[SHIP_CLASS_IDS[frame.cls[from]!]!].attack;
-      this.beams.push({ from, to: frame.shots[k + 1]!, born: now, width: 0.7 + attack.damage * 0.1 });
+      this.beams.push({ from, to: frame.shots[k + 1]!, born: now, width: 0.7 + (attack.kind === "none" ? 0 : attack.damage) * 0.1 });
     }
     for (let k = 0; k < frame.deaths.length; k += 4) {
       const id = SHIP_CLASS_IDS[frame.deaths[k + 2]!]!;

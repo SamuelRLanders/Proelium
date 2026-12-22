@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from "rea
 import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER } from "../sim/hexSim";
 import { sameHex, type HexCoord } from "../sim/map";
-import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
+import { STARTING_STORES, type MoveCommand, type WorldSetup, type WorldSummary } from "../sim/world";
 import { MapView } from "./MapView";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
@@ -43,6 +43,8 @@ interface Hud {
   recoverIn: number;
   /** The hexes where the player has ships: where a lost flagship can recover. */
   holds: HexCoord[];
+  /** Energy the player can spend, and what their depots could hold, in whole units. */
+  energy: [number, number];
 }
 
 const hexLabel = (at: HexCoord) => `${at.q}, ${at.r}`;
@@ -85,7 +87,7 @@ const HINT_TICKS = 10 * TICK_RATE;
 
 /** A new world: the player's fleet in its home hex, on an endless map from a random seed. */
 function makeSetup(fleet: Fleet): WorldSetup {
-  return { seed: crypto.getRandomValues(new Uint32Array(1))[0]!, radius: ARENA_RADIUS, playerFleet: fleet };
+  return { seed: crypto.getRandomValues(new Uint32Array(1))[0]!, radius: ARENA_RADIUS, playerFleet: fleet, stores: STARTING_STORES };
 }
 
 /**
@@ -111,9 +113,11 @@ function toHud(frame: Frame, intents: Intents): Hud {
     battles: w.hexes.filter((h) => h.battle && !sameHex(h.at, frame.hex)).map((h) => hexLabel(h.at)),
     recoverIn: w.recoverIn < 0 ? -1 : Math.ceil(w.recoverIn / TICK_RATE),
     holds: w.hexes.map((h) => h.at),
+    energy: [Math.floor(w.stores.energy), Math.round(w.stores.energyCapacity)],
   };
 }
 
+/** Whether two HUD states show the same; with `ignoreAlive`, ship counts and stored energy (which change constantly) don't count. */
 function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
   return (
     a.hex === b.hex &&
@@ -123,9 +127,10 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.hasMark === b.hasMark &&
     a.phase === b.phase &&
     a.recoverIn === b.recoverIn &&
+    a.energy[1] === b.energy[1] &&
     a.battles.join(" ") === b.battles.join(" ") &&
     a.holds.map(hexLabel).join(" ") === b.holds.map(hexLabel).join(" ") &&
-    (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1]))
+    (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1] && a.energy[0] === b.energy[0]))
   );
 }
 
@@ -490,6 +495,9 @@ function BattleView({ fleet, speed, onSpeed }: ViewProps) {
                 <span className="count-enemy">{hud.alive[ENEMY]}</span>
               </>
             )}
+          </span>
+          <span className="battle-note" title="Energy in your depots in contact, and what they can hold">
+            energy {hud.energy[0].toLocaleString("en-US")} / {hud.energy[1].toLocaleString("en-US")}
           </span>
           {hud.battles.map((at) => (
             <span key={at} className="battle-warning">! battle in hex {at}</span>

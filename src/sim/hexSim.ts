@@ -1,9 +1,11 @@
 import { confinePoint, EDGE_NORMALS, inArena, makeArena, spiral, type Arena } from "./arena";
-import type { Body } from "./bodies";
+import { STAR, type Body } from "./bodies";
 import { MAX_SHIPS, TICK_RATE } from "./constants";
 import type { Fleet } from "./fleet";
 import { SpatialGrid } from "./grid";
-import { ACTIONS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, parsePrograms, type CompiledProgram, type Programs } from "./programs";
+import {
+  ACTIONS, CLASS_DEFAULT_PROGRAMS, compileProgram, CONDITIONS, DEFAULT_PROGRAM, parsePrograms, type CompiledProgram, type Programs,
+} from "./programs";
 import { ShipRegistry } from "./registry";
 import { Rng } from "./rng";
 import { FLEET_CLASS_IDS, SHIP_CLASSES, SHIP_CLASS_IDS, type ShipClassId } from "./shipClasses";
@@ -73,6 +75,8 @@ export interface ShipState {
   hy: number;
   hp: number;
   cooldown: number;
+  /** Solar energy it carries (depots). */
+  energy: number;
   /** The edge it left through (index into EDGE_NORMALS). */
   edge: number;
   /** It was its side's flagship. */
@@ -127,7 +131,7 @@ export interface SteerInput {
 
 export type Input = WaypointInput | ClearWaypointInput | MarkInput | ClearMarkInput | SteerInput;
 
-const RAM = 0, LASER = 1;
+const RAM = 0, LASER = 1, UNARMED = 2;
 
 /** Program codes (see programs.ts). */
 const IF_ENEMY = CONDITIONS.indexOf("enemyInSight");
@@ -136,6 +140,7 @@ const IF_ALWAYS = CONDITIONS.indexOf("always");
 const DO_ATTACK = ACTIONS.indexOf("attack");
 const DO_ORBIT_WAYPOINT = ACTIONS.indexOf("orbitWaypoint");
 const DO_ORBIT_CENTER = ACTIONS.indexOf("orbitCenter");
+const DO_HARVEST = ACTIONS.indexOf("harvest");
 /** No rule matched: hold still. */
 const DO_NOTHING = -1;
 
@@ -145,7 +150,7 @@ interface ClassStats {
   health: number;
   speed: number;
   steer: number;
-  attack: typeof RAM | typeof LASER;
+  attack: typeof RAM | typeof LASER | typeof UNARMED;
   damage: number;
   /** Rams only: damage the rammer takes per hit. */
   selfDamage: number;
@@ -153,23 +158,29 @@ interface ClassStats {
   rangeSq: number;
   /** Ticks between shots, or between rams. */
   cooldown: number;
+  /** Harvesters: energy collected from a star per tick (0: not a solar harvester). */
+  solarRate: number;
+  /** Solar depots: energy it holds at most (0: not a depot). */
+  energyCapacity: number;
 }
 
 const CLASS_STATS: ClassStats[] = SHIP_CLASS_IDS.map((id) => {
   const c = SHIP_CLASSES[id];
   const a = c.attack;
-  const range = a.kind === "ram" ? 0 : a.range;
+  const range = a.kind === "laser" ? a.range : 0;
   return {
     radius: c.radius,
     health: c.health,
     speed: c.speed / TICK_RATE,
     steer: Math.min(1, c.agility / TICK_RATE),
-    attack: a.kind === "ram" ? RAM : LASER,
-    damage: a.damage,
+    attack: a.kind === "ram" ? RAM : a.kind === "laser" ? LASER : UNARMED,
+    damage: a.kind === "none" ? 0 : a.damage,
     selfDamage: a.kind === "ram" ? a.selfDamage : 0,
     range,
     rangeSq: range * range,
-    cooldown: Math.max(1, Math.round(a.cooldown * TICK_RATE)),
+    cooldown: a.kind === "none" ? 1 : Math.max(1, Math.round(a.cooldown * TICK_RATE)),
+    solarRate: c.harvest?.from === "star" ? c.harvest.rate / TICK_RATE : 0,
+    energyCapacity: c.storage?.of === "energy" ? c.storage.capacity : 0,
   };
 });
 
@@ -195,6 +206,10 @@ const SEPARATION_GAP = 6;
 const GRID_CELL = 48;
 /** Rammers aim at where their target will be in up to this many ticks. */
 const RAM_LEAD_TICKS = 30;
+/** Harvesters circle their body this far beyond its surface (plus a per-ship offset), and collect within HARVEST_REACH of it. */
+const HARVEST_ORBIT = 50;
+const HARVEST_SPREAD = 20;
+const HARVEST_REACH = 150;
 /** Distance between neighbouring cells of a fleet formation (and of the bot fleets' entry rows). */
 export const FORMATION_SPACING = 30;
 /** A ship sent to an edge aims this far past it, so it arrives at speed rather than easing in. */
@@ -258,6 +273,8 @@ export class HexSim {
   readonly gid = new Int32Array(MAX_SHIPS);
   /** The edge each ship has been sent to (it leaves the hex there), or -1. */
   readonly exitEdge = new Int8Array(MAX_SHIPS);
+  /** Solar energy each ship holds (depots). */
+  readonly energy = new Float64Array(MAX_SHIPS);
 
   /** Each player's waypoint, if set: idle ships fly there instead of to the center. */
   readonly hasWaypoint: [boolean, boolean] = [false, false];
@@ -295,6 +312,8 @@ export class HexSim {
   private readonly free: number[] = [];
   /** Ships that reached their edge during this step, as [slot, edge] pairs. */
   private readonly exits: number[] = [];
+  /** Each side's solar depots here, in slot order (rebuilt every step). */
+  private readonly solarDepots: [number[], number[]] = [[], []];
 
   /**
    * `registry` is the world's ship registry, where this hex's ships get their global ids, and
@@ -316,7 +335,9 @@ export class HexSim {
     this.target.fill(-1);
     this.exitEdge.fill(-1);
     const programs = parsePrograms(setup.programs);
-    this.programs = SHIP_CLASS_IDS.map((id) => compileProgram((id === "flagship" ? null : programs[id]) ?? DEFAULT_PROGRAM));
+    this.programs = SHIP_CLASS_IDS.map((id) =>
+      compileProgram((id === "flagship" ? null : programs[id] ?? CLASS_DEFAULT_PROGRAMS[id]) ?? DEFAULT_PROGRAM),
+    );
     for (const p of setup.ships ?? []) this.spawn(p.team, p.classId, p.x, p.y);
   }
 
@@ -350,6 +371,10 @@ export class HexSim {
     }
 
     this.grid.build(this.x, this.y, this.alive, this.count);
+    for (const p of [PLAYER, ENEMY] as const) this.solarDepots[p].length = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (this.alive[i] && CLASS_STATS[this.cls[i]!]!.energyCapacity > 0) this.solarDepots[this.team[i] as 0 | 1].push(i);
+    }
     for (let i = 0; i < this.count; i++) if (this.alive[i]) this.updateShip(i);
 
     // Ships that reached their edge this tick leave (unless something destroyed them first).
@@ -460,6 +485,7 @@ export class HexSim {
     this.hy[i] = s.hy;
     this.hp[i] = s.hp;
     this.cooldown[i] = s.cooldown;
+    this.energy[i] = s.energy;
     this.gid[i] = s.gid;
     this.registry.move(s.gid, this.hexId, i);
     if (s.flagship) this.flagship[s.team as 0 | 1] = i;
@@ -493,6 +519,7 @@ export class HexSim {
     this.target[i] = -1;
     this.retarget[i] = 0;
     this.exitEdge[i] = -1;
+    this.energy[i] = 0;
     this.team[i] = team;
     this.cls[i] = c;
     this.alive[i] = 1;
@@ -526,6 +553,7 @@ export class HexSim {
       hy: this.hy[i]!,
       hp: this.hp[i]!,
       cooldown: this.cooldown[i]!,
+      energy: this.energy[i]!,
       edge,
       flagship: this.flagship[team] === i,
     });
@@ -642,20 +670,17 @@ export class HexSim {
         const way = act === DO_ORBIT_WAYPOINT && this.hasWaypoint[team];
         const gx = way ? this.waypointX[team] : this.arena.cx;
         const gy = way ? this.waypointY[team] : this.arena.cy;
-        const dx = gx - x[i]!, dy = gy - y[i]!;
-        const d = Math.sqrt(dx * dx + dy * dy);
-        const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
-        // radial is 1 far outside the orbit (fly straight in), -1 well inside (fly out), 0 on it.
-        const orbit = ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD;
-        const radial = clamp((d - orbit) / ORBIT_BAND, -1, 1);
-        const out = radial < 0 ? -radial : radial;
-        // Everyone circles the same way (clockwise on screen, y down), so orbits don't cross head-on.
-        const wx = ux * radial + uy * (1 - out);
-        const wy = uy * radial - ux * (1 - out);
-        const wl = Math.sqrt(wx * wx + wy * wy);
-        const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
-        dvx = (wx / wl) * sp;
-        dvy = (wy / wl) * sp;
+        const v = this.orbit(i, gx, gy, ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD, s);
+        dvx = v[0]!;
+        dvy = v[1]!;
+      } else if (act === DO_HARVEST) {
+        const b = s.solarRate > 0 ? this.nearestStar(i) : null;
+        const v = b
+          ? this.orbit(i, b.x, b.y, b.radius + HARVEST_ORBIT + (i % 3) * HARVEST_SPREAD, s)
+          : this.orbit(i, this.arena.cx, this.arena.cy, ORBIT_RADIUS + (i % 4) * ORBIT_SPREAD, s);
+        dvx = v[0]!;
+        dvy = v[1]!;
+        if (b) this.collectSolar(i, team, b, s);
       }
       // DO_NOTHING (or attack with no enemy in sight): hold still.
     }
@@ -732,6 +757,64 @@ export class HexSim {
       this.shots.push(i, f);
       this.damage(f, s.damage);
     }
+  }
+
+  private readonly orbitOut = [0, 0];
+
+  /**
+   * The velocity that takes ship i to an orbit of radius `orbit` around (gx, gy) and round it,
+   * clockwise on screen (y down), so orbits don't cross head-on. Returns a shared buffer.
+   */
+  private orbit(i: number, gx: number, gy: number, orbit: number, s: ClassStats): number[] {
+    const dx = gx - this.x[i]!, dy = gy - this.y[i]!;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    const ux = d > 1e-9 ? dx / d : 1, uy = d > 1e-9 ? dy / d : 0;
+    // radial is 1 far outside the orbit (fly straight in), -1 well inside (fly out), 0 on it.
+    const radial = clamp((d - orbit) / ORBIT_BAND, -1, 1);
+    const out = radial < 0 ? -radial : radial;
+    const wx = ux * radial + uy * (1 - out);
+    const wy = uy * radial - ux * (1 - out);
+    const wl = Math.sqrt(wx * wx + wy * wy);
+    const sp = s.speed * (ORBIT_SPEED + (1 - ORBIT_SPEED) * out);
+    this.orbitOut[0] = (wx / wl) * sp;
+    this.orbitOut[1] = (wy / wl) * sp;
+    return this.orbitOut;
+  }
+
+  /** The nearest star here with energy left (the first such, on a tie), or null. */
+  private nearestStar(i: number): Body | null {
+    let best: Body | null = null, bestD2 = Infinity;
+    for (const b of this.bodies) {
+      if (b.kind !== STAR || b.amount <= 0) continue;
+      const dx = b.x - this.x[i]!, dy = b.y - this.y[i]!;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        best = b;
+        bestD2 = d2;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Solar harvester i, close enough to star b, collects this tick's energy into its side's solar
+   * depots here (the first with room first). What doesn't fit stays in the star.
+   */
+  private collectSolar(i: number, team: 0 | 1, b: Body, s: ClassStats): void {
+    const dx = b.x - this.x[i]!, dy = b.y - this.y[i]!;
+    const reach = b.radius + HARVEST_REACH;
+    if (dx * dx + dy * dy > reach * reach) return;
+    let left = Math.min(s.solarRate, b.amount);
+    for (const d of this.solarDepots[team]) {
+      if (left <= 0) break;
+      if (!this.alive[d]) continue;
+      const put = Math.min(left, CLASS_STATS[this.cls[d]!]!.energyCapacity - this.energy[d]!);
+      if (put <= 0) continue;
+      this.energy[d]! += put;
+      left -= put;
+      b.amount -= put;
+    }
+    if (b.amount < 0) b.amount = 0; // rounding
   }
 
   /** The action of the first rule in ship i's program whose condition holds (t: the enemy it sees, or -1). */
@@ -857,6 +940,7 @@ export function stateHash(b: HexSim): number {
   mix(b.x);
   mix(b.y);
   mix(b.hp);
+  mix(b.energy);
   for (let i = 0; i < b.count; i++) h = Math.imul(h ^ b.alive[i]! ^ (b.gid[i]! << 1) ^ ((b.exitEdge[i]! + 1) << 24), 0x01000193);
   for (const p of [0, 1] as const) {
     h = Math.imul(h ^ (b.hasWaypoint[p] ? 1 : 0), 0x01000193);

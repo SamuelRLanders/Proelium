@@ -15,6 +15,10 @@ export const SHIP_MODELS: Readonly<Record<ShipClassId, ShipModel>> = {
   fighter: { kind: "polygon", points: [0, -7, 5, 6, -5, 6] },
   // A heavy, wide-shouldered spearhead: all prow.
   rammer: { kind: "polygon", points: [0, -10, 8, -1, 4, 8, -4, 8, -8, -1] },
+  // A slim body with broad flat panels either side.
+  solarHarvester: { kind: "polygon", points: [0, -8, 3, -3, 12, -3, 12, 3, 3, 3, 0, 8, -3, 3, -12, 3, -12, -3, -3, -3] },
+  // A blunt, boxy hull.
+  solarDepot: { kind: "polygon", points: [-6, -12, 6, -12, 10, -8, 10, 8, 6, 12, -6, 12, -10, 8, -10, -8] },
 };
 
 /** Shape of a single ship on the battlefield (the same as its icon). */

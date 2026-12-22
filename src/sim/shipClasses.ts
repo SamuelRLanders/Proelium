@@ -5,7 +5,7 @@
  * The numbers are first guesses, to be tuned in playtests.
  */
 
-export type ShipClassId = "flagship" | "fighter" | "rammer";
+export type ShipClassId = "flagship" | "fighter" | "rammer" | "solarHarvester" | "solarDepot";
 
 /** Classes a fleet can be built from (the flagship is unique and not built). */
 export type FleetClassId = Exclude<ShipClassId, "flagship">;
@@ -17,7 +17,9 @@ export type Attack =
    */
   | { kind: "ram"; damage: number; selfDamage: number; cooldown: number }
   /** Fires an instant-hit laser at targets within range. */
-  | { kind: "laser"; damage: number; range: number; cooldown: number };
+  | { kind: "laser"; damage: number; range: number; cooldown: number }
+  /** Unarmed: functional ships. */
+  | { kind: "none" };
 
 export interface ShipClass {
   id: ShipClassId;
@@ -36,6 +38,10 @@ export interface ShipClass {
   /** Collision and hit radius, world units. */
   radius: number;
   attack: Attack;
+  /** Collects from a body in its hex, per second: solar energy from a star. */
+  harvest?: { from: "star"; rate: number };
+  /** Holds this much of something. */
+  storage?: { of: "energy"; capacity: number };
 }
 
 export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
@@ -75,10 +81,39 @@ export const SHIP_CLASSES: Readonly<Record<ShipClassId, ShipClass>> = {
     radius: 9,
     attack: { kind: "ram", damage: 16, selfDamage: 5, cooldown: 1 },
   },
+  solarHarvester: {
+    id: "solarHarvester",
+    name: "Solar harvester",
+    role: "Energy",
+    description: "Circles a star and collects its energy into solar depots in the same hex.",
+    cost: 6,
+    health: 40,
+    speed: 25,
+    agility: 1,
+    radius: 12,
+    attack: { kind: "none" },
+    harvest: { from: "star", rate: 4 },
+  },
+  solarDepot: {
+    id: "solarDepot",
+    name: "Solar depot",
+    role: "Storage",
+    description: "Stores solar energy. Energy in any depot in contact can be spent anywhere in contact.",
+    cost: 6,
+    health: 60,
+    speed: 20,
+    agility: 0.8,
+    radius: 14,
+    attack: { kind: "none" },
+    storage: { of: "energy", capacity: 2000 },
+  },
 };
 
 /** Every class, in sim index order. */
-export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer"];
+export const SHIP_CLASS_IDS: readonly ShipClassId[] = ["flagship", "fighter", "rammer", "solarHarvester", "solarDepot"];
 
 /** Buildable classes, in display order. */
-export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer"];
+export const FLEET_CLASS_IDS: readonly FleetClassId[] = ["fighter", "rammer", "solarHarvester", "solarDepot"];
+
+/** Buildable classes that fight. */
+export const COMBAT_CLASS_IDS: readonly FleetClassId[] = FLEET_CLASS_IDS.filter((id) => SHIP_CLASSES[id].attack.kind !== "none");

@@ -15,6 +15,14 @@ export function defaultFleet(): Fleet {
   return { ...emptyFleet(), fighter: 30, rammer: 10 };
 }
 
+/**
+ * What a new game starts with besides the flagship: a handful of fighters and a fleet that can
+ * feed itself (see DESIGN.md: Milestone 3, starting kit).
+ */
+export function startingFleet(): Fleet {
+  return { ...emptyFleet(), fighter: 6, solarHarvester: 1, solarDepot: 1 };
+}
+
 export function fleetCost(fleet: Fleet): number {
   let total = 0;
   for (const id of FLEET_CLASS_IDS) total += fleet[id] * SHIP_CLASSES[id].cost;

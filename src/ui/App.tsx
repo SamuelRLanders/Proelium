@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { defaultFleet } from "../sim/fleet";
+import { startingFleet } from "../sim/fleet";
 import { BattleScreen } from "./BattleScreen";
 import { MainMenu } from "./MainMenu";
 
@@ -16,7 +16,7 @@ export function App() {
 
   return (
     <>
-      <BattleScreen key={game} fleet={defaultFleet()} />
+      <BattleScreen key={game} fleet={startingFleet()} />
       <MainMenu open={menuOpen} onToggle={() => setMenuOpen((o) => !o)} onClose={closeMenu} onNewGame={newGame} />
     </>
   );

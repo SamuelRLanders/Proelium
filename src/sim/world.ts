@@ -6,7 +6,7 @@ import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlace
 import { coordKey, edgeToward, hexSeed, neighbor, ring, type HexCoord } from "./map";
 import type { Programs } from "./programs";
 import { ShipRegistry } from "./registry";
-import { FLEET_CLASS_IDS, SHIP_CLASS_IDS, type FleetClassId } from "./shipClasses";
+import { FLEET_CLASS_IDS, SHIP_CLASS_IDS, SHIP_CLASSES, type FleetClassId } from "./shipClasses";
 
 export type { HexCoord } from "./map";
 
@@ -102,7 +102,12 @@ export interface WorldSetup {
   programs?: Programs;
   /** More ships placed at the start, per hex (tests; later, bot fleets). */
   ships?: { at: HexCoord; ships: ShipPlacement[] }[];
+  /** Resources the player starts with, in their depots at home (as much as fits). */
+  stores?: { energy?: number };
 }
+
+/** What a new game starts with in its depots (see DESIGN.md: Milestone 3, starting kit). */
+export const STARTING_STORES: NonNullable<WorldSetup["stores"]> = { energy: 1000 };
 
 /** The hex the player starts in. */
 export const HOME: HexCoord = { q: 0, r: 0 };
@@ -115,8 +120,10 @@ export interface HexSummary {
   at: HexCoord;
   /** Connected to the flagship. A cut-off hex shows only that the player's ships are there. */
   connected: boolean;
-  /** The player's ships here by class, in FLEET_CLASS_IDS order (not the flagship); null when cut off. */
-  ships: number[] | null;
+  /** How many of the player's ships of each class are here (classes with none left out; not the flagship); null when cut off. */
+  ships: Partial<Record<FleetClassId, number>> | null;
+  /** Solar energy in the player's depots here; null when cut off. */
+  energy: number | null;
   /** How many of the player's ships here are on their way out through each edge (0-5); null when cut off. */
   outbound: number[] | null;
   /** Enemy ships here; null when cut off. */
@@ -145,6 +152,21 @@ export interface WorldSummary {
   recoverIn: number;
   /** Every hex the player has been to, with what's in it. */
   known: KnownHex[];
+  /** What the player can spend: everything in depots in contact with the flagship. */
+  stores: Stores;
+}
+
+/** Resources in depots. */
+export interface Stores {
+  energy: number;
+  /** How much energy those depots could hold. */
+  energyCapacity: number;
+}
+
+/** How much energy a ship of class index `cls` can hold (0 unless it's a solar depot). */
+function energyCapacity(cls: number): number {
+  const s = SHIP_CLASSES[SHIP_CLASS_IDS[cls]!]!.storage;
+  return s?.of === "energy" ? s.capacity : 0;
 }
 
 export class World {
@@ -199,9 +221,69 @@ export class World {
       placed.set(coordKey(at), entry);
     }
     for (const { at, ships } of placed.values()) this.openHex(at, this.tick, ships);
+    this.fill(this.hexAt(HOME)!, PLAYER, setup.stores ?? {});
     this.trackFlagship();
     this.updateConnection();
     this.phaseHexes = this.heldHexes();
+  }
+
+  /** Puts resources into a side's depots in a hex, the first with room first; what doesn't fit is lost. */
+  private fill(hex: HexSim, p: 0 | 1, stores: NonNullable<WorldSetup["stores"]>): void {
+    let energy = Math.max(0, Number(stores.energy) || 0);
+    for (let i = 0; i < hex.count && energy > 0; i++) {
+      if (!hex.alive[i] || hex.team[i] !== p) continue;
+      const put = Math.min(energy, energyCapacity(hex.cls[i]!) - hex.energy[i]!);
+      if (put <= 0) continue;
+      hex.energy[i]! += put;
+      energy -= put;
+    }
+  }
+
+  /**
+   * The hexes whose depots a player can draw on from hex `at`: every connected hex if `at` is
+   * connected, else only `at` itself (cut-off stores can't be spent elsewhere). In step order.
+   */
+  private pool(p: 0 | 1, at: HexCoord): HexSim[] {
+    if (this.isConnected(at)) return this.hexes.filter((h, k) => this.connected.has(coordKey(this.coords[k]!)) && h.aliveCount[p] > 0);
+    const hex = this.hexAt(at);
+    return hex ? [hex] : [];
+  }
+
+  /** What a player can spend: everything in their depots connected to the flagship (nothing while it's lost). */
+  stores(p: 0 | 1 = PLAYER): Stores {
+    const out: Stores = { energy: 0, energyCapacity: 0 };
+    const f = this.flagshipHex(p);
+    if (!f) return out;
+    for (const hex of this.pool(p, this.coordOf(f))) {
+      for (let i = 0; i < hex.count; i++) {
+        if (!hex.alive[i] || hex.team[i] !== p) continue;
+        out.energy += hex.energy[i]!;
+        out.energyCapacity += energyCapacity(hex.cls[i]!);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Takes `amount` energy from the depots hex `at` can draw on (see `pool`), in step order and
+   * then slot order. If there isn't that much, takes nothing and returns false.
+   */
+  spendEnergy(p: 0 | 1, at: HexCoord, amount: number): boolean {
+    if (!(amount >= 0)) return false;
+    const pool = this.pool(p, at);
+    let have = 0;
+    for (const hex of pool) for (let i = 0; i < hex.count; i++) if (hex.alive[i] && hex.team[i] === p) have += hex.energy[i]!;
+    if (have < amount) return false;
+    let left = amount;
+    for (const hex of pool) {
+      for (let i = 0; i < hex.count && left > 0; i++) {
+        if (!hex.alive[i] || hex.team[i] !== p) continue;
+        const take = Math.min(left, hex.energy[i]!);
+        hex.energy[i]! -= take;
+        left -= take;
+      }
+    }
+    return true;
   }
 
   /** Whether the player's ships in hex `at` are connected to the flagship (see the class comment). */
@@ -317,22 +399,26 @@ export class World {
       if (hex.aliveCount[p] === 0) continue;
       const at = this.coords[h]!;
       const connected = this.isConnected(at);
-      let ships: number[] | null = null;
+      let ships: Partial<Record<FleetClassId, number>> | null = null;
       let outbound: number[] | null = null;
+      let energy: number | null = null;
       if (connected) {
-        ships = FLEET_CLASS_IDS.map(() => 0);
+        ships = {};
         outbound = [0, 0, 0, 0, 0, 0];
+        energy = 0;
         for (let i = 0; i < hex.count; i++) {
           if (!hex.alive[i] || hex.team[i] !== p) continue;
-          const k = FLEET_CLASS_IDS.indexOf(SHIP_CLASS_IDS[hex.cls[i]!] as FleetClassId);
-          if (k >= 0) ships[k]!++;
+          const id = SHIP_CLASS_IDS[hex.cls[i]!]!;
+          if (id !== "flagship") ships[id] = (ships[id] ?? 0) + 1;
           if (hex.exitEdge[i]! >= 0) outbound[hex.exitEdge[i]!]!++;
+          energy += hex.energy[i]!;
         }
       }
       hexes.push({
         at: { q: at.q, r: at.r },
         connected,
         ships,
+        energy,
         outbound,
         enemies: connected ? hex.aliveCount[1 - p]! : null,
         battle: connected && hex.battle,
@@ -346,6 +432,7 @@ export class World {
       hexes,
       phaseHexes: this.phaseHexes.map((at) => ({ q: at.q, r: at.r })),
       recoverIn: lost < 0 ? -1 : Math.max(0, lost + RECOVERY_TICKS - this.tick),
+      stores: this.stores(p),
       known: [...this.contents.values()].map(({ at, bodies }) => ({
         at: { q: at.q, r: at.r },
         bodies: bodies.map(({ id, kind, type, amount, total, mix }) => ({ id, kind, type, amount, total, mix: [...mix] })),

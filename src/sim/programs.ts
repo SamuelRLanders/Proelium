@@ -24,7 +24,12 @@ export type Action =
   /** Circle its side's waypoint, or the centre if there's none. */
   | "orbitWaypoint"
   /** Circle the centre of the hex. */
-  | "orbitCenter";
+  | "orbitCenter"
+  /**
+   * Harvesters: circle the nearest body in the hex that still holds what the class collects, and
+   * collect it into a depot here. With nothing to harvest, circle the centre.
+   */
+  | "harvest";
 
 export interface Rule {
   when: Condition;
@@ -34,7 +39,7 @@ export interface Rule {
 export type Program = readonly Rule[];
 
 export const CONDITIONS: readonly Condition[] = ["enemyInSight", "hasWaypoint", "always"];
-export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter"];
+export const ACTIONS: readonly Action[] = ["attack", "orbitWaypoint", "orbitCenter", "harvest"];
 
 /** Rules a program may have at most. */
 export const MAX_RULES = 16;
@@ -46,7 +51,19 @@ export const DEFAULT_PROGRAM: Program = [
   { when: "always", do: "orbitCenter" },
 ];
 
-/** Programs for some classes; the rest run DEFAULT_PROGRAM. */
+/** Unarmed ships keep out of fights by default: they stay by the waypoint, or else the centre. */
+const STAY_PROGRAM: Program = [
+  { when: "hasWaypoint", do: "orbitWaypoint" },
+  { when: "always", do: "orbitCenter" },
+];
+
+/** Classes whose default isn't DEFAULT_PROGRAM. */
+export const CLASS_DEFAULT_PROGRAMS: Partial<Record<FleetClassId, Program>> = {
+  solarHarvester: [{ when: "always", do: "harvest" }],
+  solarDepot: STAY_PROGRAM,
+};
+
+/** Programs for some classes; the rest run their class's default. */
 export type Programs = Partial<Record<FleetClassId, Program>>;
 
 /** A program as codes: condition and action indices (into CONDITIONS, ACTIONS), interleaved. */

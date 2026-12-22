@@ -27,9 +27,11 @@ function hexPoints(x: number, y: number, size: number): string {
   ].map(([px, py]) => `${px!.toFixed(3)},${py!.toFixed(3)}`).join(" ");
 }
 
-/** How many of each class to send, as "30 fighters, 10 rammers". */
-function describeShips(counts: number[]): string {
-  return FLEET_CLASS_IDS.map((id, k) => [counts[k]!, SHIP_CLASSES[id].name.toLowerCase()] as const)
+type Counts = Partial<Record<FleetClassId, number>>;
+
+/** How many of each class, as "30 fighters, 10 rammers". */
+function describeShips(counts: Counts): string {
+  return FLEET_CLASS_IDS.map((id) => [counts[id] ?? 0, SHIP_CLASSES[id].name.toLowerCase()] as const)
     .filter(([n]) => n > 0)
     .map(([n, name]) => `${n} ${name}${n === 1 ? "" : "s"}`)
     .join(", ");
@@ -78,7 +80,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
   const flagshipHex = summary.hexes.find((h) => h.flagship);
   const [selected, setSelected] = useState<HexCoord | null>(flagshipHex?.at ?? null);
   const sel: HexSummary | undefined = selected ? held.get(coordKey(selected)) : undefined;
-  const [counts, setCounts] = useState<number[]>(sel?.ships ?? []);
+  const [counts, setCounts] = useState<Counts>({ ...sel?.ships });
   const [dest, setDest] = useState<HexCoord | null>(null);
   const [log, setLog] = useState<string[]>([]);
 
@@ -115,10 +117,10 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
     setSelected(at);
     setDest(null);
     const h = at ? held.get(coordKey(at)) : undefined;
-    setCounts(h?.ships ? [...h.ships] : []);
+    setCounts({ ...h?.ships });
   };
 
-  const canSendFrom = !!sel?.connected && !!sel.ships && sel.ships.some((n) => n > 0);
+  const canSendFrom = !!sel?.connected && !!sel.ships && Object.values(sel.ships).some((n) => (n ?? 0) > 0);
 
   const onCell = (at: HexCoord) => {
     if (selected && canSendFrom && edgeToward(selected, at) >= 0) {
@@ -131,15 +133,14 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
 
   const send = () => {
     if (!selected || !dest || !sel?.ships) return;
-    const ships: Partial<Record<FleetClassId, number>> = {};
-    FLEET_CLASS_IDS.forEach((id, k) => {
-      const n = Math.max(0, Math.min(sel.ships![k]!, Math.floor(counts[k] ?? 0)));
+    const ships: Counts = {};
+    for (const id of FLEET_CLASS_IDS) {
+      const n = Math.max(0, Math.min(sel.ships[id] ?? 0, Math.floor(counts[id] ?? 0)));
       if (n > 0) ships[id] = n;
-    });
-    const sent = FLEET_CLASS_IDS.map((id) => ships[id] ?? 0);
-    if (sent.every((n) => n === 0)) return;
+    }
+    if (Object.keys(ships).length === 0) return;
     onMove(selected, dest, ships);
-    setLog((l) => [...l, `// sent ${describeShips(sent)} from ${label(selected)} to ${label(dest)}`]);
+    setLog((l) => [...l, `// sent ${describeShips(ships)} from ${label(selected)} to ${label(dest)}`]);
     setDest(null);
   };
 
@@ -173,7 +174,7 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
             isDestOption ? "option" : "",
             isDest ? "dest" : "",
           ].filter(Boolean).join(" ");
-          const total = h?.ships ? h.ships.reduce((a, b) => a + b, 0) : 0;
+          const total = h?.ships ? Object.values(h.ships).reduce((a, b) => a + (b ?? 0), 0) : 0;
           return (
             <g key={key} onClick={() => onCell(at)}>
               <polygon className={cls} points={hexPoints(c.x, c.y, 0.95)} />
@@ -249,28 +250,30 @@ export function MapView({ summary, shown, onMove, onRecall, onRecover, onClose }
                 <span className="battle-note">
                   // {describeShips(sel.ships!) || "no ships but the flagship"}
                   {sel.flagship ? " · flagship" : ""}
+                  {(sel.energy ?? 0) > 0 ? ` · ${Math.floor(sel.energy!).toLocaleString("en-US")} energy stored` : ""}
                   {(sel.enemies ?? 0) > 0 ? ` · ${sel.enemies} enemies` : ""}
                   {sel.battle ? " · battle" : ""}
                 </span>
                 {canSendFrom && (
                   <>
-                    {FLEET_CLASS_IDS.map((id, k) => (
-                      <label key={id} className="world-map-count">
-                        <span>{SHIP_CLASSES[id].name}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={sel.ships![k]}
-                          value={counts[k] ?? 0}
-                          onChange={(e) => {
-                            const next = [...counts];
-                            next[k] = Math.max(0, Math.min(sel.ships![k]!, Math.floor(Number(e.target.value) || 0)));
-                            setCounts(next);
-                          }}
-                        />
-                        <span className="battle-note">/ {sel.ships![k]}</span>
-                      </label>
-                    ))}
+                    {FLEET_CLASS_IDS.filter((id) => (sel.ships![id] ?? 0) > 0).map((id) => {
+                      const have = sel.ships![id] ?? 0;
+                      return (
+                        <label key={id} className="world-map-count">
+                          <span>{SHIP_CLASSES[id].name}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={have}
+                            value={counts[id] ?? 0}
+                            onChange={(e) =>
+                              setCounts({ ...counts, [id]: Math.max(0, Math.min(have, Math.floor(Number(e.target.value) || 0))) })
+                            }
+                          />
+                          <span className="battle-note">/ {have}</span>
+                        </label>
+                      );
+                    })}
                     <span className="battle-note">
                       {dest ? `// to ${label(dest)}` : "// click a neighbouring hex to send them there"}
                     </span>
