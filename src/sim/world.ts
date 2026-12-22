@@ -1,10 +1,11 @@
 import { EDGE_NORMALS, makeArena } from "./arena";
+import { TICK_RATE } from "./constants";
 import { emptyFleet, parseFleet, type Fleet } from "./fleet";
 import { CLASS_INDEX, fleetFormation, HexSim, PLAYER, type Input, type ShipPlacement } from "./hexSim";
-import { coordKey, edgeToward, hexSeed, neighbor, type HexCoord } from "./map";
+import { coordKey, edgeToward, hexSeed, neighbor, ring, type HexCoord } from "./map";
 import type { Programs } from "./programs";
 import { ShipRegistry } from "./registry";
-import { FLEET_CLASS_IDS, type FleetClassId } from "./shipClasses";
+import { FLEET_CLASS_IDS, SHIP_CLASS_IDS, type FleetClassId } from "./shipClasses";
 
 export type { HexCoord } from "./map";
 
@@ -23,6 +24,10 @@ export type { HexCoord } from "./map";
  * Phases: the phase advances when none of the player's connected ships (flagship included) is in
  * any hex they held when the phase began; then the hexes they hold become the new phase's. So the
  * player has to move their whole territory on. (Bot fleets will arrive at each phase change.)
+ *
+ * Flagship recovery: once the player's flagship has been gone RECOVERY_TICKS, a RecoverCommand
+ * brings a new one back in any hex where they still have ships. If they have none anywhere, it
+ * recovers by itself, alone, in the nearest hex with no ships, counting from where it fell.
  *
  * Deterministic like the hexes: each step applies the world's own inputs for the tick, steps
  * every hex in a fixed order (the order they started being simulated), then moves the ships that
@@ -68,8 +73,20 @@ export interface RecallCommand {
   from: HexCoord;
 }
 
+/**
+ * Brings the player's lost flagship back at the centre of hex `at`, where they must still have
+ * ships. Only once it has been gone RECOVERY_TICKS.
+ */
+export interface RecoverCommand {
+  to: "world";
+  kind: "recover";
+  tick: number;
+  player: number;
+  at: HexCoord;
+}
+
 /** Inputs the world handles itself, addressed `to: "world"`. */
-export type WorldCommand = SteerCommand | MoveCommand | RecallCommand;
+export type WorldCommand = SteerCommand | MoveCommand | RecallCommand | RecoverCommand;
 
 /** Every input the sim takes, each scheduled for a tick and addressed to the world or a hex. */
 export type ScheduledInput = WorldCommand | HexInput;
@@ -88,6 +105,36 @@ export interface WorldSetup {
 
 /** The hex the player starts in. */
 export const HOME: HexCoord = { q: 0, r: 0 };
+
+/** How long a destroyed flagship takes before it can recover: 10 s. */
+export const RECOVERY_TICKS = 10 * TICK_RATE;
+
+/** What the player knows about one hex where they have ships (see World.summary). */
+export interface HexSummary {
+  at: HexCoord;
+  /** Connected to the flagship. A cut-off hex shows only that the player's ships are there. */
+  connected: boolean;
+  /** The player's ships here by class, in FLEET_CLASS_IDS order (not the flagship); null when cut off. */
+  ships: number[] | null;
+  /** Enemy ships here; null when cut off. */
+  enemies: number | null;
+  /** A battle is on here (only known when connected). */
+  battle: boolean;
+  /** The flagship is here. */
+  flagship: boolean;
+}
+
+/** The player's view of the world, for the HUD and the map. */
+export interface WorldSummary {
+  tick: number;
+  phase: number;
+  /** Every hex where the player has ships, in step order. */
+  hexes: HexSummary[];
+  /** The hexes held when the phase began: the phase advances once none of them is connected. */
+  phaseHexes: HexCoord[];
+  /** While the flagship is lost: ticks until it can recover (0: now). -1 while it's alive. */
+  recoverIn: number;
+}
 
 export class World {
   /** The next tick to run, shared by every hex. */
@@ -109,6 +156,10 @@ export class World {
   phaseStartTick = 0;
   /** The hexes the player held (with connected ships) when the current phase began. */
   phaseHexes: HexCoord[] = [];
+  /** The tick the player's flagship was destroyed, or -1 while they have one. */
+  flagshipLostTick = -1;
+  /** The hex the player's flagship was last in (where it fell, while it's lost). */
+  flagshipAt: HexCoord = HOME;
 
   /** Keys of the hexes whose player ships are connected to the flagship. */
   private connected = new Set<string>();
@@ -134,6 +185,7 @@ export class World {
       placed.set(coordKey(at), entry);
     }
     for (const { at, ships } of placed.values()) this.openHex(at, this.tick, ships);
+    this.trackFlagship();
     this.updateConnection();
     this.phaseHexes = this.heldHexes();
   }
@@ -215,9 +267,76 @@ export class World {
       this.coords.splice(h, 1);
     }
 
+    this.trackFlagship();
+    this.autoRecover();
     this.updateConnection();
     this.checkPhase();
     this.tick++;
+  }
+
+  /** The player's view of the world (see WorldSummary). */
+  summary(p: 0 | 1 = PLAYER): WorldSummary {
+    const hexes: HexSummary[] = [];
+    for (let h = 0; h < this.hexes.length; h++) {
+      const hex = this.hexes[h]!;
+      if (hex.aliveCount[p] === 0) continue;
+      const at = this.coords[h]!;
+      const connected = this.isConnected(at);
+      let ships: number[] | null = null;
+      if (connected) {
+        ships = FLEET_CLASS_IDS.map(() => 0);
+        for (let i = 0; i < hex.count; i++) {
+          if (!hex.alive[i] || hex.team[i] !== p) continue;
+          const k = FLEET_CLASS_IDS.indexOf(SHIP_CLASS_IDS[hex.cls[i]!] as FleetClassId);
+          if (k >= 0) ships[k]!++;
+        }
+      }
+      hexes.push({
+        at: { q: at.q, r: at.r },
+        connected,
+        ships,
+        enemies: connected ? hex.aliveCount[1 - p]! : null,
+        battle: connected && hex.battle,
+        flagship: hex.flagship[p] >= 0,
+      });
+    }
+    const lost = p === PLAYER ? this.flagshipLostTick : -1;
+    return {
+      tick: this.tick,
+      phase: this.phase,
+      hexes,
+      phaseHexes: this.phaseHexes.map((at) => ({ q: at.q, r: at.r })),
+      recoverIn: lost < 0 ? -1 : Math.max(0, lost + RECOVERY_TICKS - this.tick),
+    };
+  }
+
+  /** Notes where the player's flagship is, and when it's lost. */
+  private trackFlagship(): void {
+    const hex = this.flagshipHex(PLAYER);
+    if (hex) {
+      this.flagshipAt = this.coordOf(hex);
+      this.flagshipLostTick = -1;
+    } else if (this.flagshipLostTick < 0) {
+      this.flagshipLostTick = this.tick;
+    }
+  }
+
+  /** Whether the player's lost flagship has waited long enough to recover. */
+  private canRecover(): boolean {
+    return this.flagshipLostTick >= 0 && this.tick >= this.flagshipLostTick + RECOVERY_TICKS;
+  }
+
+  /** With no ships left anywhere, the player's flagship recovers alone in the nearest empty hex. */
+  private autoRecover(): void {
+    if (!this.canRecover() || this.hexes.some((h) => h.aliveCount[PLAYER] > 0)) return;
+    for (let n = 0; ; n++) {
+      const at = ring(this.flagshipAt, n).find((c) => !this.hexAt(c));
+      if (!at) continue;
+      const a = makeArena(this.radius);
+      this.openHex(at, this.tick + 1, [{ team: PLAYER, classId: "flagship", x: a.cx, y: a.cy }]);
+      this.trackFlagship();
+      return;
+    }
   }
 
   /** Works out which hexes are connected: a flood fill over the player's hexes from the flagship's. */
@@ -268,6 +387,15 @@ export class World {
       }
       case "move":
         return this.move(p, c.from, c.dest, c.ships);
+      case "recover": {
+        if (p !== PLAYER || !this.canRecover() || !c.at) return false;
+        const hex = this.hexAt(c.at);
+        if (!hex || hex.aliveCount[p] === 0) return false;
+        if (hex.spawn(p, "flagship", hex.arena.cx, hex.arena.cy) < 0) return false;
+        hex.setSteer(p, ...this.steer[p]);
+        this.trackFlagship();
+        return true;
+      }
       case "recall": {
         const hex = this.isConnected(c.from) ? this.hexAt(c.from) : undefined;
         if (!hex) return false;

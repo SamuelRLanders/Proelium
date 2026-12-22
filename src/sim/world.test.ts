@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultFleet, emptyFleet } from "./fleet";
 import { ENEMY, PLAYER, stateHash } from "./hexSim";
 import type { HexCoord } from "./map";
-import { HOME, World, type HexInput, type ScheduledInput, type WorldSetup } from "./world";
+import { HOME, RECOVERY_TICKS, World, type HexInput, type ScheduledInput, type WorldSetup } from "./world";
 
 const EAST = { q: 1, r: 0 };
 const FAR = { q: 3, r: -2 };
@@ -236,6 +236,78 @@ describe("World", () => {
       expect(w.isConnected(HOME)).toBe(false);
       expect(w.phase).toBe(2);
     });
+  });
+
+  describe("flagship recovery", () => {
+    /** A lone flagship at home, swarmed by enemy fighters; `extra` adds more ships elsewhere. */
+    const ambush = (extra: WorldSetup["ships"] = []) =>
+      setup({
+        playerFleet: emptyFleet(),
+        ships: [
+          { at: HOME, ships: Array.from({ length: 30 }, (_, k) => ({ team: ENEMY, classId: "fighter" as const, x: 450 + (k % 6) * 30, y: 450 + Math.floor(k / 6) * 30 })) },
+          ...extra,
+        ],
+      });
+    const recover = (tick: number, at: HexCoord): ScheduledInput => ({ to: "world", kind: "recover", tick, player: PLAYER, at });
+    /** Steps until the flagship has been destroyed. */
+    function untilLost(w: World): void {
+      for (let t = 0; t < 30 * 60 && w.flagshipLostTick < 0; t++) w.step();
+      expect(w.flagshipLostTick).toBeGreaterThanOrEqual(0);
+    }
+
+    it("lets the player bring it back in a hex they still hold, once it has been gone 10 s", () => {
+      const w = new World(ambush([{ at: EAST, ships: [fighterAt(600, 600)] }]));
+      untilLost(w);
+      expect(w.isConnected(EAST)).toBe(false); // no flagship, no contact
+      expect(w.summary().hexes).toEqual([{ at: EAST, connected: false, ships: null, enemies: null, battle: false, flagship: false }]);
+      const lost = w.flagshipLostTick;
+      expect(w.summary().recoverIn).toBe(lost + RECOVERY_TICKS - w.tick);
+
+      w.queue(recover(w.tick, EAST)); // too soon
+      w.step();
+      expect(w.flagshipHex()).toBeUndefined();
+      while (w.tick < lost + RECOVERY_TICKS) w.step();
+      expect(w.summary().recoverIn).toBe(0);
+      w.queue(recover(w.tick, HOME)); // the player has no ships there
+      w.queue(recover(w.tick, { q: 4, r: 4 })); // nor there
+      w.queue(recover(w.tick, EAST));
+      w.step();
+
+      const east = w.hexAt(EAST)!;
+      expect(w.flagshipHex()).toBe(east);
+      expect(east.aliveCount[PLAYER]).toBe(2);
+      expect(w.flagshipLostTick).toBe(-1);
+      expect(w.isConnected(EAST)).toBe(true);
+      expect(w.summary().recoverIn).toBe(-1);
+      expect(w.inputLog.filter((i) => i.to === "world" && i.kind === "recover")).toHaveLength(1);
+      // The new flagship has a new global id.
+      expect(east.gid[east.flagship[PLAYER]]).toBe(32); // ids 0 to 31 went to the ships placed at the start
+    });
+
+    it("recovers by itself in the nearest empty hex when the player has no ships left", () => {
+      const w = new World(ambush());
+      untilLost(w);
+      const lost = w.flagshipLostTick;
+      while (w.tick < lost + RECOVERY_TICKS) w.step();
+      expect(w.flagshipHex()).toBeUndefined();
+      w.step();
+      const hex = w.flagshipHex()!;
+      expect(w.coordOf(hex)).toEqual({ q: 0, r: -1 }); // home still has the enemy in it
+      expect(hex.aliveCount).toEqual([1, 0]);
+      expect(w.isConnected({ q: 0, r: -1 })).toBe(true);
+    });
+  });
+
+  it("summarizes the hexes the player holds", () => {
+    const s = setup({ ships: [{ at: EAST, ships: [fighterAt(600, 600), { team: ENEMY, classId: "rammer", x: 700, y: 600 }] }] });
+    const sum = run(s, [], 1).summary();
+    expect(sum.phase).toBe(1);
+    expect(sum.recoverIn).toBe(-1);
+    expect(sum.phaseHexes).toEqual([HOME, EAST]);
+    expect(sum.hexes).toEqual([
+      { at: HOME, connected: true, ships: [30, 10], enemies: 0, battle: false, flagship: true },
+      { at: EAST, connected: true, ships: [1, 0], enemies: 1, battle: true, flagship: false },
+    ]);
   });
 
   it("rejects inputs for past ticks", () => {

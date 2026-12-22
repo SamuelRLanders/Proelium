@@ -47,6 +47,11 @@ export class BattleClient {
     this.send({ type: "recall", from });
   }
 
+  /** Brings the lost flagship back in hex `at`, where the player still has ships. */
+  recover(at: HexCoord): void {
+    this.send({ type: "recover", at });
+  }
+
   /** Pauses or resumes the whole game. */
   setPaused(paused: boolean): void {
     this.send({ type: "pause", paused });

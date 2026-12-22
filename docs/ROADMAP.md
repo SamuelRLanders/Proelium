@@ -68,8 +68,8 @@ The big structural step: many hexes, an event-driven world sim, and the phase rh
 - [x] Connection from the flagship's hex; cut-off fleets stop taking orders and keep their current behavior (default: stay put). With no flagship, nothing is connected.
 - [x] Phase advance rule, the stricter form: no connected ship in any hex held when the phase began.
 - [ ] At each phase change, place a simple set of bot fleets nearby. *Deferred: bots are out of play while the map system is judged; the code is in [src/sim/bots.ts](../src/sim/bots.ts).*
-- [ ] Battles in other hexes keep running; the player gets a warning and can fly there.
-- [ ] Battle outcomes: the winner holds the hex and takes what the loser had there. Retreat by flying out. After a loss, the player chooses where the flagship recovers.
+- [x] Battles in other hexes keep running; the player gets a warning and can fly there.
+- [x] Battle outcomes: the winner holds the hex (there's nothing to take until Milestone 3). Retreat by flying out. After a loss, the player chooses where the flagship recovers: any hex where they have ships, 10 s after it fell; with none, it recovers alone in the nearest empty hex.
 - [ ] A map view (strategic overview of hexes and fleets) alongside the hex view. Only the flagship's hex is rendered in detail; the worker sends summaries for the rest.
 - [ ] Replace the home star system screen with the map. Remove the legacy base and fleet editor.
 

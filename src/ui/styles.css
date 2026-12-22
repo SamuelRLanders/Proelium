@@ -796,6 +796,30 @@ body { background: var(--bg); overflow: hidden; touch-action: manipulation; }
   cursor: pointer;
 }
 .battle-speed-value { min-width: 2.6em; font-size: 0.8rem; text-align: right; }
+.battle-warning { font-size: 0.78rem; color: var(--white); }
+
+.battle-lost {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.75rem 1rem;
+  border-radius: 14px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  font-family: var(--mono);
+  text-align: center;
+  animation: fade-in 300ms var(--ease);
+}
+.battle-lost-title { color: var(--white); font-size: 0.9rem; }
+.battle-lost-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; margin-top: 0.3rem; }
 .count-sep { color: var(--term-muted); }
 .count-enemy { color: var(--enemy); }
 

@@ -348,7 +348,7 @@ The winner takes everything the loser lost in that hex. A loss is heavy but reco
 
 - Loses everything they had in the hex: ships (possibly hundreds) and stored resources.
 - Loses prestige.
-- Chooses where their flagship recovers and reappears. Since connection is measured from the flagship's hex, this choice decides which of their remaining fleets stay connected.
+- Chooses where their flagship recovers and reappears: any hex where they still have ships, once 10 seconds have passed since it was destroyed. Since connection is measured from the flagship's hex, this choice decides which of their remaining fleets stay connected. If they have no ships left anywhere, the flagship recovers alone in the nearest empty hex to where it fell.
 - Keeps all fleets in other hexes, which lets them bounce back.
 - Any of their hexes that end up unconnected become cut-off fleets (see [Map, territory and movement](#map-territory-and-movement)).
 
@@ -556,6 +556,8 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 | Retreat (prototype) | A move of every ship in the hex to a neighbour, during the battle. | Undefined in code. | Retreat was always meant to be physical; this is exactly that. |
 | Hex contents in Milestone 2 | Empty space; bodies and resources arrive with the economy (Milestone 3). | Undefined. | Nothing to harvest yet. |
 | Phase advance (stricter) | The phase advances when no connected ship is in any hex held when the phase began. | No ship in a hex it held last phase (which a swap between held hexes satisfied). | Closes the swap loophole. Kept under review: see open questions. |
+| Flagship recovery | 10 s after it's destroyed, the flagship can recover at the centre of any hex where the player still has ships, their choice. With no ships left, it recovers alone in the nearest empty hex to where it fell. | Open question: anywhere, or only in or next to hexes held. | Gives the loser a real choice about which fleets stay connected, without letting the flagship jump somewhere new. |
+| Battles elsewhere (prototype) | Battles in other connected hexes show as a warning in the HUD; the player flies there or lets them play out. Battles in cut-off hexes aren't shown. | Undefined in code. | Cut-off fleets have lost communication. |
 | No flagship, no contact | While the flagship is lost, no hex is connected: every order to a hex is ignored and the phase can't advance. | Undefined. | Connection is measured from the flagship's hex, so without one there is nothing to measure from. |
 
 ## Open questions and benched ideas
@@ -567,7 +569,6 @@ Newest entries go at the bottom of the table for their review. Each entry says w
 - Whether to keep an exploration-based phase rule at all. The stricter rule is in place for now, but it may be replaced by one that depends on something other than exploration.
 - How to offset the phase rule's bias against Exploit and Expand players.
 - Whether players controlling the pace of phases lets cautious players avoid battles indefinitely. Resource depletion must be fast enough to keep them moving.
-- Limits on where a defeated player's flagship can recover: anywhere, or only in or next to hexes they hold.
 - How many bot fleets appear per phase, and how aggressiveness is set per bot.
 - How much exotic power a monument needs to shift morphs, and by how much.
 - Final sacrifice list for each X, especially Exploit.

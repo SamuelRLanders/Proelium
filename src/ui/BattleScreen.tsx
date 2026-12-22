@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BattleRenderer } from "../render/battleRenderer";
 import { ENEMY, PLAYER } from "../sim/hexSim";
+import { sameHex, type HexCoord } from "../sim/map";
 import type { WorldSetup } from "../sim/world";
 import { TICK_RATE } from "../sim/constants";
 import { SQRT3 } from "../sim/arena";
@@ -34,7 +35,16 @@ interface Hud {
   alive: [number, number];
   hasWaypoint: boolean;
   hasMark: boolean;
+  phase: number;
+  /** Other hexes in contact where a battle is on, as "q, r". */
+  battles: string[];
+  /** While the flagship is lost: whole seconds until it can recover (0: now). -1 while it's alive. */
+  recoverIn: number;
+  /** The hexes where the player has ships: where a lost flagship can recover. */
+  holds: HexCoord[];
 }
+
+const hexLabel = (at: HexCoord) => `${at.q}, ${at.r}`;
 
 /** Arena size: centre to vertex, in world units (ships are ~5-30 units long). */
 const ARENA_RADIUS = 3000;
@@ -88,13 +98,18 @@ interface Intents {
 }
 
 function toHud(frame: Frame, intents: Intents): Hud {
+  const w = frame.world;
   return {
-    hex: `${frame.hex.q}, ${frame.hex.r}`,
+    hex: hexLabel(frame.hex),
     battle: frame.battle,
     early: frame.tick < HINT_TICKS,
     alive: frame.aliveCount,
     hasWaypoint: intents.waypoint ? intents.waypoint.value !== null : frame.waypoint !== null,
     hasMark: intents.mark ? intents.mark.value >= 0 : frame.mark >= 0,
+    phase: w.phase,
+    battles: w.hexes.filter((h) => h.battle && !sameHex(h.at, frame.hex)).map((h) => hexLabel(h.at)),
+    recoverIn: w.recoverIn < 0 ? -1 : Math.ceil(w.recoverIn / TICK_RATE),
+    holds: w.hexes.map((h) => h.at),
   };
 }
 
@@ -105,6 +120,10 @@ function sameHud(a: Hud, b: Hud, ignoreAlive: boolean): boolean {
     a.early === b.early &&
     a.hasWaypoint === b.hasWaypoint &&
     a.hasMark === b.hasMark &&
+    a.phase === b.phase &&
+    a.recoverIn === b.recoverIn &&
+    a.battles.join(" ") === b.battles.join(" ") &&
+    a.holds.map(hexLabel).join(" ") === b.holds.map(hexLabel).join(" ") &&
     (ignoreAlive || (a.alive[0] === b.alive[0] && a.alive[1] === b.alive[1]))
   );
 }
@@ -409,6 +428,7 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
   }, [togglePause]);
 
   const fleetEmpty = fleetCost(fleet) === 0;
+  const recover = (at: HexCoord) => clientRef.current?.recover(at);
 
   return (
     <div className="battle">
@@ -428,7 +448,9 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
 
       {hud && (
         <div className="battle-clock">
-          <span className="battle-phase"># hex {hud.hex}{paused ? " · paused" : hud.battle ? " · battle" : ""}</span>
+          <span className="battle-phase">
+            # hex {hud.hex} · phase {hud.phase}{paused ? " · paused" : hud.battle ? " · battle" : ""}
+          </span>
           <span className="battle-counts" aria-live="off">
             <span className="count-you">{hud.alive[PLAYER]}</span>
             {hud.alive[ENEMY] > 0 && (
@@ -438,6 +460,9 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
               </>
             )}
           </span>
+          {hud.battles.map((at) => (
+            <span key={at} className="battle-warning">! battle in hex {at}</span>
+          ))}
           <div className="battle-action">
             {hud.hasMark && (
               <button type="button" className="code-btn" onClick={() => orderMark(-1)} title="Clear the marked enemy">
@@ -469,6 +494,30 @@ function BattleView({ fleet, onHome, speed, onSpeed }: ViewProps) {
             />
             <span className="battle-speed-value">{SPEEDS[speed]}×</span>
           </label>
+        </div>
+      )}
+
+      {hud && hud.recoverIn >= 0 && (
+        <div className="battle-lost" role="status">
+          <span className="battle-lost-title"># flagship lost</span>
+          {hud.holds.length === 0 ? (
+            <span className="battle-note">
+              // no ships left: it recovers alone in the nearest empty hex{hud.recoverIn > 0 ? ` in ${hud.recoverIn} s` : ""}
+            </span>
+          ) : hud.recoverIn > 0 ? (
+            <span className="battle-note">// it can recover in {hud.recoverIn} s, in a hex where you still have ships</span>
+          ) : (
+            <>
+              <span className="battle-note">// choose where it recovers: your other fleets reconnect from there</span>
+              <div className="battle-lost-choices">
+                {hud.holds.map((at) => (
+                  <button key={hexLabel(at)} type="button" className="code-btn" onClick={() => recover(at)}>
+                    recover({hexLabel(at)})
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
 

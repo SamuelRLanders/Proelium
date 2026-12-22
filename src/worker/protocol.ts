@@ -1,6 +1,5 @@
 import type { HexCoord } from "../sim/map";
-import type { MoveCommand } from "../sim/world";
-import type { WorldSetup } from "../sim/world";
+import type { MoveCommand, WorldSetup, WorldSummary } from "../sim/world";
 
 /** Main thread -> sim worker. */
 export type ToWorker =
@@ -12,6 +11,8 @@ export type ToWorker =
   | { type: "move"; from: HexCoord; dest: HexCoord; ships: MoveCommand["ships"] }
   /** Cancel the moves ordered in hex `from`. */
   | { type: "recall"; from: HexCoord }
+  /** Bring the lost flagship back in hex `at` (see RecoverCommand). */
+  | { type: "recover"; at: HexCoord }
   /** Mark the enemy ship with this global id (or with null, clear the mark). */
   | { type: "mark"; seq: number; gid: number | null }
   /**
@@ -66,4 +67,6 @@ export interface Frame {
   flagship: number;
   /** Highest request seq (waypoint, mark) the worker has passed on to the sim. */
   lastSeq: number;
+  /** The player's view of the whole world: their hexes, the phase, flagship recovery. */
+  world: WorldSummary;
 }

@@ -77,6 +77,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "recall":
       world?.queue({ to: "world", kind: "recall", tick: world.tick, player: PLAYER, from: msg.from });
       break;
+    case "recover":
+      world?.queue({ to: "world", kind: "recover", tick: world.tick, player: PLAYER, at: msg.at });
+      break;
     case "steer":
       steerWanted.dx = msg.dx;
       steerWanted.dy = msg.dy;
@@ -169,6 +172,7 @@ function post(): void {
     aliveCount: b ? [b.aliveCount[0], b.aliveCount[1]] : [0, 0],
     flagship: b ? b.flagship[PLAYER] : -1,
     lastSeq,
+    world: w.summary(),
   };
   shots.length = 0;
   deaths.length = 0;
