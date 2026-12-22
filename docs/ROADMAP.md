@@ -17,7 +17,7 @@ How we get from the current code (the old battle prototype) to the game in [DESI
 
 Already built and worth keeping:
 
-- A deterministic battle sim ([src/sim/battle.ts](../src/sim/battle.ts)): struct-of-arrays, uniform grid, lasers, missiles, rams, debris, tick-scheduled inputs, replays.
+- A deterministic battle sim ([src/sim/battle.ts](../src/sim/battle.ts)): struct-of-arrays, uniform grid, lasers, missiles, rams, tick-scheduled inputs, replays.
 - A Web Worker host, an interpolating Pixi renderer with a camera, minimap and starfield, a terminal-style React UI, and hex math ([src/base/baseLayout.ts](../src/base/baseLayout.ts)).
 
 From the old design, to be replaced along the way: the deploy-then-battle flow, the 200-point fleet and fleet editor, the old ship classes, and the home star system with buildings.
@@ -28,11 +28,11 @@ From the old design, to be replaced along the way: the deploy-then-battle flow, 
 
 Small and mostly invisible. Prepares the code for everything after it.
 
-- [ ] Commit the redesign docs.
+- [x] Commit the redesign docs.
 - [ ] Rename the battle sim's concepts toward a hex arena (`Battle` → `HexSim`), with no change in behavior. Existing tests keep passing.
 - [ ] Add global ship ids: a registry mapping a permanent id to (hex, slot), so a ship keeps its identity when it changes hex. Ship programs, squadrons and upgrades will hang off this id.
 - [ ] Generalize the input format so each input targets either the world or a specific hex.
-- [ ] Remove the current debris mechanic (chunks, shot blocking, sidestepping, debris avoidance, and its renderer sprites and events). It isn't in the new design. It could return later as hex terrain.
+- [x] Remove the current debris mechanic (chunks, shot blocking, sidestepping, debris avoidance, and its renderer sprites and events). It isn't in the new design. It could return later as hex terrain.
 
 **Done when:** the current battle still plays identically, but on the new structure.
 

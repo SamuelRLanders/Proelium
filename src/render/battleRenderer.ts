@@ -6,14 +6,6 @@ import { modelBounds, SHIP_MODELS, UNIT_MODELS, type ShipModel } from "./shipMod
 /** Team colors: the player is white, the enemy grey (both read well on the red background). */
 export const TEAM_COLORS = [0xffffff, 0x9a9aa6] as const;
 const TEAM_CSS = ["#ffffff", "#9a9aa6"] as const;
-/** Debris: a darker shade of the background red, so wreckage never reads as a ship. */
-const DEBRIS_COLOR = 0x2a080c;
-/** Expired debris fades out over this long. */
-const DEBRIS_FADE_MS = 600;
-/** Number of different shard shapes, and their radius in texture units. */
-const DEBRIS_SHAPES = 8;
-const DEBRIS_TEXTURE_R = 10;
-
 const BEAM_LIFE_MS = 110;
 const BLIP_LIFE_MS = 380;
 const TEXTURE_RESOLUTION = 6;
@@ -62,16 +54,6 @@ export class BattleRenderer {
   private readonly app = new Application();
   private readonly world = new Container();
   private readonly border = new Graphics();
-  private readonly debris = new Container();
-  /** Chunk shapes: many-cornered, so they read as hull wreckage. */
-  private chunkShapes: Texture[] = [];
-  /** Debris sprites by sim index (sparse: removed pieces are deleted). */
-  private readonly debrisSprites = new Map<number, Sprite>();
-  /** World radius of each debris piece, so it can be rescaled when zooming out. */
-  private readonly debrisRadius = new Map<number, number>();
-  private debrisScale = 1;
-  /** Expired debris sprites fading out. */
-  private fading: { sprite: Sprite; born: number }[] = [];
   private readonly ships = new Container();
   private readonly fx = new Graphics();
   private readonly ghost = new Sprite();
@@ -138,9 +120,7 @@ export class BattleRenderer {
 
     this.ghost.visible = false;
     this.ghost.alpha = 0.45;
-    // Chunks block shots, so keep them close to round and full-size: what you see is what blocks.
-    for (let k = 0; k < DEBRIS_SHAPES; k++) this.chunkShapes.push(this.makeShard(7, 4, 0.82));
-    this.world.addChild(this.border, this.debris, this.ships, this.fx, this.ghost);
+    this.world.addChild(this.border, this.ships, this.fx, this.ghost);
     this.app.stage.addChild(this.world);
     this.app.ticker.add((ticker) => this.render(ticker.deltaMS));
   }
@@ -156,26 +136,6 @@ export class BattleRenderer {
     const tex = this.app.renderer.generateTexture({ target: g, frame, resolution: TEXTURE_RESOLUTION, antialias: true });
     g.destroy();
     return [tex, [-frame.x / frame.width, -frame.y / frame.height]];
-  }
-
-  /**
-   * A jagged shard: an irregular polygon of `minPoints` + up to `extra` - 1 more points, each
-   * between `inner` and 1 of the full radius. Visual only, so unseeded randomness is fine.
-   */
-  private makeShard(minPoints: number, extra: number, inner: number): Texture {
-    const g = new Graphics();
-    const n = minPoints + Math.floor(Math.random() * extra);
-    const pts: number[] = [];
-    for (let k = 0; k < n; k++) {
-      const a = ((k + Math.random() * 0.6) / n) * Math.PI * 2;
-      const r = DEBRIS_TEXTURE_R * (inner + Math.random() * (1 - inner));
-      pts.push(Math.cos(a) * r, Math.sin(a) * r);
-    }
-    g.poly(pts).fill(0xffffff);
-    const R = DEBRIS_TEXTURE_R + 1;
-    const tex = this.app.renderer.generateTexture({ target: g, frame: new Rectangle(-R, -R, R * 2, R * 2), resolution: TEXTURE_RESOLUTION, antialias: true });
-    g.destroy();
-    return tex;
   }
 
   /** A square tile of randomly scattered dots. Visual only, so unseeded randomness is fine. */
@@ -214,35 +174,6 @@ export class BattleRenderer {
         color: TEAM_COLORS[frame.team[i] as 0 | 1],
         born: now,
       });
-    }
-    for (let k = 0; k < frame.debrisAdded.length; k += 4) {
-      const d = frame.debrisAdded[k]!;
-      const r = frame.debrisAdded[k + 3]!;
-      const s = new Sprite(this.chunkShapes[d % DEBRIS_SHAPES]!);
-      s.anchor.set(0.5);
-      s.tint = DEBRIS_COLOR;
-      s.position.set(frame.debrisAdded[k + 1]!, frame.debrisAdded[k + 2]!);
-      s.rotation = Math.random() * Math.PI * 2;
-      s.scale.set((r / DEBRIS_TEXTURE_R) * this.debrisScale);
-      this.debrisSprites.set(d, s);
-      this.debrisRadius.set(d, r);
-      this.debris.addChild(s);
-    }
-    for (const d of frame.debrisRemoved) {
-      const s = this.debrisSprites.get(d);
-      if (!s) continue;
-      this.debrisSprites.delete(d);
-      this.debrisRadius.delete(d);
-      // A small grey puff where the piece broke up.
-      this.blips.push({ x: s.x, y: s.y, r: 3, color: DEBRIS_COLOR, born: now, blast: true });
-      s.destroy();
-    }
-    for (const d of frame.debrisExpired) {
-      const s = this.debrisSprites.get(d);
-      if (!s) continue;
-      this.debrisSprites.delete(d);
-      this.debrisRadius.delete(d);
-      this.fading.push({ sprite: s, born: now });
     }
     for (let k = 0; k < frame.blasts.length; k += 4) {
       this.blips.push({
@@ -459,20 +390,6 @@ export class BattleRenderer {
     // Zoomed far out, draw ships (and their effects) larger than life so they stay visible.
     const shipScale = Math.max(1, MIN_SHIP_ZOOM / zoom);
     this.ghost.scale.set(shipScale);
-    if (shipScale !== this.debrisScale) {
-      this.debrisScale = shipScale;
-      for (const [d, s] of this.debrisSprites) s.scale.set((this.debrisRadius.get(d)! / DEBRIS_TEXTURE_R) * shipScale);
-    }
-
-    this.fading = this.fading.filter(({ sprite, born }) => {
-      const k = (now - born) / DEBRIS_FADE_MS;
-      if (k >= 1) {
-        sprite.destroy();
-        return false;
-      }
-      sprite.alpha = 1 - k;
-      return true;
-    });
 
     // Ships, interpolated between the previous and current frame.
     const t = Math.min(1, (now - this.currAt) / f.tickMs);

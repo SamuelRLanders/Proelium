@@ -22,9 +22,6 @@ let lastSeq = 0;
 const shots: number[] = [];
 const deaths: number[] = [];
 const blasts: number[] = [];
-const debrisAdded: number[] = [];
-const debrisRemoved: number[] = [];
-const debrisExpired: number[] = [];
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
@@ -90,9 +87,6 @@ function loop(): void {
     shots.push(...battle.shots);
     deaths.push(...battle.deaths);
     blasts.push(...battle.blasts);
-    for (const d of battle.debrisAdded) debrisAdded.push(d, battle.dx[d]!, battle.dy[d]!, battle.dr[d]!);
-    debrisRemoved.push(...battle.debrisRemoved);
-    debrisExpired.push(...battle.debrisExpired);
     acc -= tickMs;
     steps++;
   }
@@ -140,9 +134,6 @@ function post(): void {
     deaths: Int32Array.from(deaths),
     missiles,
     blasts: Float32Array.from(blasts),
-    debrisAdded: Float32Array.from(debrisAdded),
-    debrisRemoved: Int32Array.from(debrisRemoved),
-    debrisExpired: Int32Array.from(debrisExpired),
     stock: { ...b.stock[PLAYER] },
     aliveCount: [b.aliveCount[0], b.aliveCount[1]],
     lastSeq,
@@ -150,12 +141,8 @@ function post(): void {
   shots.length = 0;
   deaths.length = 0;
   blasts.length = 0;
-  debrisAdded.length = 0;
-  debrisRemoved.length = 0;
-  debrisExpired.length = 0;
   self.postMessage(frame, [
     frame.pos.buffer, frame.team.buffer, frame.cls.buffer, frame.alive.buffer, frame.shots.buffer,
-    frame.deaths.buffer, frame.missiles.buffer, frame.blasts.buffer, frame.debrisAdded.buffer, frame.debrisRemoved.buffer,
-    frame.debrisExpired.buffer,
+    frame.deaths.buffer, frame.missiles.buffer, frame.blasts.buffer,
   ]);
 }
