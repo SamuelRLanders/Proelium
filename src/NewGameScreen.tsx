@@ -4,6 +4,7 @@ import { Choice, FactionPicker } from "./Choices";
 import {
   FACTIONS, factionPool, type GameSettings, MAP_SIZES, MAX_PLAYERS, MIN_PLAYERS, settingsProblem, TIME_FRAMES,
 } from "./gameSettings";
+import { IconButton } from "./Icons";
 import { mapHexes } from "./hexes";
 
 interface NewGameScreenProps {
@@ -42,9 +43,9 @@ export function NewGameScreen({ settings, onChange, onBack, onEnterGame }: NewGa
       <fieldset>
         <legend>Players</legend>
         <div className="stepper">
-          <button type="button" aria-label="Fewer players" disabled={players <= MIN_PLAYERS} onClick={() => set({ players: players - 1 })}>−</button>
+          <IconButton icon="minus" label="Fewer players" disabled={players <= MIN_PLAYERS} onClick={() => set({ players: players - 1 })} />
           <output>{players}</output>
-          <button type="button" aria-label="More players" disabled={players >= MAX_PLAYERS} onClick={() => set({ players: players + 1 })}>+</button>
+          <IconButton icon="plus" label="More players" disabled={players >= MAX_PLAYERS} onClick={() => set({ players: players + 1 })} />
         </div>
       </fieldset>
 
@@ -145,7 +146,7 @@ export function NewGameScreen({ settings, onChange, onBack, onEnterGame }: NewGa
 
       <p className="problem" role="status">{problem ?? error}</p>
       <div className="actions">
-        <button type="button" className="secondary" onClick={onBack}>Back</button>
+        <IconButton icon="back" label="Back" onClick={onBack} />
         <button type="button" className="primary" disabled={problem !== null || generating} onClick={generate}>Generate Game</button>
       </div>
     </main>

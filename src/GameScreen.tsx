@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { errorMessage, type GameView, getGame } from "./api";
-import { factionName, MAP_SIZES } from "./gameSettings";
+import { canSwitchFaction, GameInfoPopup, SwitchFactionPopup } from "./GamePopups";
+import { MAP_SIZES } from "./gameSettings";
+import { GameStatus } from "./GameStatus";
 import { HexMap } from "./HexMap";
+import { IconButton } from "./Icons";
 
 const POLL_MS = 3000;
 
@@ -18,6 +21,10 @@ export function GameScreen({ code, onNotInGame, onExit }: GameScreenProps) {
   /** How far the server's clock is ahead of this one, in ms. */
   const [clockOffset, setClockOffset] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [chosenPopup, setPopup] = useState<"info" | "switch" | null>(null);
+  const canSwitch = game !== null && canSwitchFaction(game, clockOffset);
+  // Switching can become impossible while its popup is open.
+  const popup = chosenPopup === "switch" && !canSwitch ? null : chosenPopup;
 
   useEffect(() => {
     let stopped = false;
@@ -44,95 +51,72 @@ export function GameScreen({ code, onNotInGame, onExit }: GameScreenProps) {
   }, [code, onNotInGame]);
 
   useEffect(() => {
+    if (popup) return; // Escape closes the popup first
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenuOpen(false);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [popup]);
 
   return (
     <main className="game">
       {game && <HexMap across={MAP_SIZES.find((m) => m.id === game.mapSize)!.across} />}
 
-      <button type="button" className="secondary menu-button" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
-        {menuOpen ? "Close" : "Menu"}
-      </button>
-      {menuOpen && <Sidebar code={code} game={game} onExit={onExit} />}
+      <IconButton
+        icon={menuOpen ? "close" : "menu"}
+        label={menuOpen ? "Close menu" : "Menu"}
+        className="menu-button"
+        expanded={menuOpen}
+        onClick={() => setMenuOpen(!menuOpen)}
+      />
+      {menuOpen && (
+        <Sidebar
+          code={code}
+          onInfo={game && (() => setPopup("info"))}
+          onSwitchFaction={canSwitch ? () => setPopup("switch") : null}
+          onExit={onExit}
+        />
+      )}
+
+      {game && popup === "info" && <GameInfoPopup game={game} clockOffset={clockOffset} onClose={() => setPopup(null)} />}
+      {game && popup === "switch" && (
+        <SwitchFactionPopup game={game} onSwitched={setGame} onClose={() => setPopup(null)} />
+      )}
 
       <div className="status" role="status">
-        {game && <Status game={game} clockOffset={clockOffset} />}
+        {game && <GameStatus game={game} clockOffset={clockOffset} />}
         {error && <span className="problem">{error}</span>}
       </div>
     </main>
   );
 }
 
-function Status({ game, clockOffset }: { game: GameView; clockOffset: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  if (game.startsAt === null) {
-    const missing = game.players - game.seats.length;
-    return (
-      <>
-        <strong>Not started</strong>
-        <span>Waiting for {missing} more {missing === 1 ? "player" : "players"}</span>
-      </>
-    );
-  }
-  const startsAt = Date.parse(game.startsAt);
-  const seconds = Math.ceil((startsAt - now - clockOffset) / 1000);
-  if (seconds <= 0) return <strong>Started</strong>;
-  const at = new Date(startsAt).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
-  return (
-    <>
-      <strong>Not started</strong>
-      <span>Waiting for the time frame to start</span>
-      <span>{at}, in {duration(seconds)}</span>
-    </>
-  );
+interface SidebarProps {
+  code: string;
+  /** Null while the game is loading. */
+  onInfo: (() => void) | null;
+  /** Null when there is no faction to switch to. */
+  onSwitchFaction: (() => void) | null;
+  onExit: () => void;
 }
 
-/** The two largest units, e.g. "3h 12m". */
-function duration(seconds: number): string {
-  const units = [
-    [Math.floor(seconds / 86400), "d"],
-    [Math.floor(seconds / 3600) % 24, "h"],
-    [Math.floor(seconds / 60) % 60, "m"],
-    [seconds % 60, "s"],
-  ] as const;
-  const first = units.findIndex(([n]) => n > 0);
-  return units.slice(first, first + 2).map(([n, unit]) => `${n}${unit}`).join(" ");
-}
-
-function Sidebar({ code, game, onExit }: { code: string; game: GameView | null; onExit: () => void }) {
+function Sidebar({ code, onInfo, onSwitchFaction, onExit }: SidebarProps) {
   const [copied, setCopied] = useState(false);
   const copy = () => navigator.clipboard.writeText(code).then(() => setCopied(true), () => {});
 
   return (
     <aside className="sidebar">
-      <section>
-        <h2>Game code</h2>
-        <p className="code">{code}</p>
+      <p className="code">
+        <span aria-label="Game code">{code}</span>
         {/* Browsers only allow copying on https pages and localhost. */}
         {navigator.clipboard && (
-          <button type="button" className="secondary" onClick={copy}>{copied ? "Copied" : "Copy code"}</button>
+          <IconButton icon={copied ? "check" : "copy"} label={copied ? "Copied" : "Copy game code"} onClick={copy} />
         )}
-        <p className="hint">Other players can join with this code from the title screen.</p>
-      </section>
-      {game && (
-        <section>
-          <h2>Players ({game.seats.length} of {game.players})</h2>
-          <ol>
-            {game.seats.map(({ seat, faction }) => (
-              <li key={seat}>{factionName(faction)}{seat === game.yourSeat && " (you)"}</li>
-            ))}
-          </ol>
-        </section>
-      )}
-      <button type="button" className="secondary" onClick={onExit}>Exit to title</button>
+      </p>
+      <div className="tools">
+        {onInfo && <IconButton icon="info" label="Game info" onClick={onInfo} />}
+        {onSwitchFaction && <IconButton icon="swap" label="Switch faction" onClick={onSwitchFaction} />}
+        <IconButton icon="exit" label="Exit to title" onClick={onExit} />
+      </div>
     </aside>
   );
 }

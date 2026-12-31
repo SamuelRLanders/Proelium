@@ -82,6 +82,16 @@ export function getGame(code: string): Promise<GameView | null> {
   return call("get_game", { p_code: code, p_token: tokens()[code] ?? null });
 }
 
+/** Changes this player's faction, and returns the updated game. */
+export function switchFaction(code: string, faction: string): Promise<GameView> {
+  return call("switch_faction", { p_code: code, p_token: tokens()[code] ?? null, p_faction: faction });
+}
+
+/** The factions that this browser's player can't pick, because others have them. */
+export function takenFactions(game: GameView): string[] {
+  return game.shareFactions ? [] : game.seats.filter((s) => s.seat !== game.yourSeat).map((s) => s.faction);
+}
+
 /** This browser's player tokens, by game code. */
 const TOKENS_KEY = "proelium.tokens";
 

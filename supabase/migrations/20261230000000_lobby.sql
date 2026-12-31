@@ -1,7 +1,7 @@
 -- Creating, joining and looking up games.
 --
 -- Browsers never touch the tables: row level security is on with no policies, so the
--- only way in is create_game, join_game and get_game at the bottom of this file.
+-- only way in is create_game, join_game, switch_faction and get_game at the bottom of this file.
 
 create table public.games (
   id uuid primary key default gen_random_uuid(),
@@ -48,6 +48,22 @@ returns timestamptz language sql stable set search_path = '' as $$
   ) at time zone p_time_zone;
 $$;
 
+-- Refuses a faction that a player can't pick: outside the pool, or another player's.
+create function public.check_faction(g public.games, p_faction text, p_player_id uuid default null)
+returns void language plpgsql stable set search_path = '' as $$
+begin
+  if p_faction is null or p_faction <> all (g.faction_pool) then
+    raise exception 'Choose one of the factions in this game.';
+  end if;
+  if not g.share_factions and exists (
+    select 1 from public.players
+    where game_id = g.id and faction = p_faction and id is distinct from p_player_id
+  ) then
+    raise exception 'Another player already has that faction.';
+  end if;
+end;
+$$;
+
 -- Seats a player, settles their faction, and schedules the start once the game is full.
 create function public.add_player(p_game_id uuid, p_faction text)
 returns uuid language plpgsql set search_path = '' as $$
@@ -71,11 +87,8 @@ begin
     select f into v_faction from unnest(g.faction_pool) f
       where g.share_factions or f <> all (v_taken)
       order by random() limit 1;
-  elsif p_faction is null or p_faction <> all (g.faction_pool) then
-    raise exception 'Choose one of the factions in this game.';
-  elsif not g.share_factions and p_faction = any (v_taken) then
-    raise exception 'Another player already has that faction.';
   else
+    perform public.check_faction(g, p_faction);
     v_faction := p_faction;
   end if;
 
@@ -93,8 +106,8 @@ begin
 end;
 $$;
 
--- Supabase lets browsers call every public function by default; these two are internal.
-revoke execute on function public.next_start, public.add_player from public, anon, authenticated;
+-- Supabase lets browsers call every public function by default; these are internal.
+revoke execute on function public.next_start, public.check_faction, public.add_player from public, anon, authenticated;
 
 create function public.create_game(
   p_players int,
@@ -185,4 +198,26 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   from public.games g where g.code = p_code;
 $$;
 
-grant execute on function public.create_game, public.join_game, public.get_game to anon, authenticated;
+-- Changes a player's faction before the game starts, and returns the updated game.
+create function public.switch_faction(p_code text, p_token uuid, p_faction text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  g public.games;
+  v_player_id uuid;
+begin
+  select * into g from public.games where code = p_code for update;
+  select id into v_player_id from public.players where game_id = g.id and token = p_token;
+  if v_player_id is null then
+    raise exception 'You are not in this game.';
+  elsif g.faction_mode <> 'selected' then
+    raise exception 'Factions are random in this game.';
+  elsif g.starts_at <= clock_timestamp() then
+    raise exception 'This game has already started.';
+  end if;
+  perform public.check_faction(g, p_faction, v_player_id);
+  update public.players set faction = p_faction where id = v_player_id;
+  return public.get_game(p_code, p_token);
+end;
+$$;
+
+grant execute on function public.create_game, public.join_game, public.switch_faction, public.get_game to anon, authenticated;

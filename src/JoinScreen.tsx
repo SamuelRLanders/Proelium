@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { errorMessage, type GameView, getGame, joinGame } from "./api";
+import { errorMessage, type GameView, getGame, joinGame, takenFactions } from "./api";
 import { FactionPicker } from "./Choices";
+import { IconButton } from "./Icons";
 
 interface JoinScreenProps {
   game: GameView;
@@ -14,7 +15,7 @@ export function JoinScreen({ game: initialGame, onBack, onEnterGame }: JoinScree
   const [faction, setFaction] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const taken = game.shareFactions ? [] : game.seats.map((s) => s.faction);
+  const taken = takenFactions(game);
 
   const join = async () => {
     setJoining(true);
@@ -28,7 +29,7 @@ export function JoinScreen({ game: initialGame, onBack, onEnterGame }: JoinScree
     const latest = await getGame(game.code).catch(() => null);
     if (latest) {
       setGame(latest);
-      if (!latest.shareFactions && latest.seats.some((s) => s.faction === faction)) setFaction(null);
+      if (faction !== null && takenFactions(latest).includes(faction)) setFaction(null);
     }
     setJoining(false);
   };
@@ -39,7 +40,7 @@ export function JoinScreen({ game: initialGame, onBack, onEnterGame }: JoinScree
       <FactionPicker factions={game.factionPool} taken={taken} selected={faction} onSelect={setFaction} />
       <p className="problem" role="status">{error}</p>
       <div className="actions">
-        <button type="button" className="secondary" onClick={onBack}>Back</button>
+        <IconButton icon="back" label="Back" onClick={onBack} />
         <button type="button" className="primary" disabled={faction === null || joining} onClick={join}>Join Game</button>
       </div>
     </main>

@@ -33,20 +33,22 @@ export function TitleScreen({ initialCode, onNewGame, onChooseFaction, onEnterGa
   return (
     <main className="title-screen">
       <h1>Proelium</h1>
-      <button type="button" className="primary" onClick={onNewGame}>New Game</button>
-      <form className="join" onSubmit={join}>
-        <input
-          aria-label="Game code"
-          placeholder="Game code"
-          autoComplete="off"
-          spellCheck={false}
-          required
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
-        />
-        <button type="submit" className="secondary" disabled={joining}>Join Game</button>
+      <div className="title-actions">
+        <form className="join" onSubmit={join}>
+          <input
+            aria-label="Game code"
+            placeholder="Game code"
+            autoComplete="off"
+            spellCheck={false}
+            required
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+          />
+          <button type="submit" className="secondary" disabled={joining}>Join Game</button>
+        </form>
+        <button type="button" className="primary" onClick={onNewGame}>New Game</button>
         <p className="problem" role="status">{error}</p>
-      </form>
+      </div>
     </main>
   );
 }

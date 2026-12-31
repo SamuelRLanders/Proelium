@@ -77,6 +77,39 @@ describe("factions", () => {
   });
 });
 
+describe("switching faction", () => {
+  const change = (code: string, token: string, faction: string) =>
+    callAsBrowser(db, "switch_faction", { p_code: code, p_token: token, p_faction: faction }) as Promise<GameView>;
+  const selected = { p_faction_mode: "selected", p_faction_pool: NINE.slice(0, 4), p_faction: "faction-1" };
+
+  test("moves the player to a free faction from the pool, and frees the old one", async () => {
+    const { code, token } = await create(selected);
+    await join(code, "faction-2");
+    await expect(change(code, token, "faction-2")).rejects.toThrow("already has that faction");
+    await expect(change(code, token, "faction-5")).rejects.toThrow("Choose one of the factions");
+    const game = await change(code, token, "faction-3");
+    expect(game.yourSeat).toBe(1);
+    expect(game.seats.map((s) => s.faction)).toEqual(["faction-3", "faction-2"]);
+    await join(code, "faction-1");
+  });
+
+  test("is only for the game's own players, before it starts, when factions are selected", async () => {
+    const { code, token } = await create({ ...selected, p_players: 2 });
+    const other = await create(selected);
+    await expect(change(code, other.token, "faction-3")).rejects.toThrow("You are not in this game");
+    await join(code, "faction-2");
+    await expect(change(code, token, "faction-3")).rejects.toThrow("already started");
+    const random = await create();
+    await expect(change(random.code, random.token, "faction-3")).rejects.toThrow("Factions are random");
+  });
+
+  test("still works while a full game waits for its time frame", async () => {
+    const { code, token } = await create({ ...selected, p_players: 2, p_start_rule: "next", p_time_frame_minutes: 10080 });
+    await join(code, "faction-2");
+    expect((await change(code, token, "faction-3")).seats[0]!.faction).toBe("faction-3");
+  });
+});
+
 describe("start time", () => {
   test.each([
     [1, "2026-12-30T15:07:20Z", "2026-12-30T15:08:00Z"],
