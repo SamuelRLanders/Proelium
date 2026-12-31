@@ -1,14 +1,13 @@
 {
   "name": "proelium",
   "version": "1.0.0",
-  "description": "Large-scale programmable space fleet battles in the browser.",
+  "description": "An online space strategy board game in the browser, inspired by Twilight Imperium.",
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.sim.json --noEmit",
-    "test": "vitest run",
-    "bench": "vitest run --mode bench --disableConsoleIntercept"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
   },
   "repository": {
     "type": "git",
@@ -20,8 +19,6 @@
   },
   "homepage": "https://github.com/SamuelRLanders/Proelium#readme",
   "dependencies": {
-    "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "pixi.js": "^8.23.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

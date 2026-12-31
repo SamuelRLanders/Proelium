@@ -1,11 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/jetbrains-mono";
-import { App } from "./ui/App";
-import "./ui/styles.css";
+import { TitleScreen } from "./TitleScreen";
+import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <TitleScreen />
   </StrictMode>,
 );
