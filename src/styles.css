@@ -1,12 +1,47 @@
+:root {
+  --bg: #0b0d14;
+  --ink: #f2f3f7;
+  --muted: #a3a9bb;
+  --line: #3a4056;
+  --selected: #232a40;
+  --problem: #ffb4a8;
+  color-scheme: dark;
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 html, body, #root { margin: 0; height: 100%; }
 
 body {
-  background: #0b0d14;
-  color: #f2f3f7;
+  background: var(--bg);
+  color: var(--ink);
   font-family: system-ui, sans-serif;
 }
+
+button {
+  min-height: 3rem;
+  padding: 0 2rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: 600 1.1rem system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.primary { background: var(--ink); color: var(--bg); }
+button:disabled { opacity: 0.45; cursor: default; }
+.primary:hover:not(:disabled) { background: #cfd4e4; }
+
+.secondary { background: transparent; border-color: var(--line); color: var(--ink); }
+.secondary:hover:not(:disabled) { border-color: var(--muted); }
+
+button:focus-visible,
+input:focus-visible,
+.choice:has(:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+/* ---------- Title screen ---------- */
 
 .title-screen {
   min-height: 100%;
@@ -25,20 +60,111 @@ body {
   line-height: 1.1;
 }
 
-.title-screen button {
+.join { display: grid; grid-template-columns: 10rem auto; gap: 0.75rem; }
+
+.join input {
+  min-width: 0;
   min-height: 3rem;
-  padding: 0 2rem;
-  border: 0;
+  padding: 0 1rem;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #f2f3f7;
-  color: #0b0d14;
+  background: transparent;
+  color: var(--ink);
   font: 600 1.1rem system-ui, sans-serif;
+}
+
+.join input::placeholder { color: var(--muted); font-weight: 400; }
+.join .problem { grid-column: 1 / -1; text-align: center; }
+
+.problem { min-height: 1.4em; margin: 0; color: var(--problem); line-height: 1.4; }
+
+/* ---------- New game and join pages ---------- */
+
+.page {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem;
+}
+
+.page h1 { margin: 0 0 2rem; font-size: 2.25rem; font-weight: 600; }
+
+.page fieldset { min-width: 0; margin: 0 0 2rem; padding: 0; border: 0; }
+
+.page legend { margin-bottom: 0.75rem; padding: 0; font-size: 1.1rem; font-weight: 600; }
+
+.actions { display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.stepper button { width: 3rem; padding: 0; border: 0; background: transparent; color: var(--ink); font-size: 1.5rem; }
+.stepper button:hover:not(:disabled) { background: var(--selected); }
+.stepper output { width: 3.5rem; font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+
+.choices { display: grid; gap: 0.75rem; }
+.choices.factions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+@media (min-width: 48rem) {
+  .choices.two { grid-template-columns: repeat(2, 1fr); }
+  .choices.five { grid-template-columns: repeat(5, 1fr); }
+  .choices.seven { grid-template-columns: repeat(7, 1fr); gap: 0.5rem; }
+}
+
+.choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  min-height: 3rem;
+  padding: 0.65rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  text-align: center;
   cursor: pointer;
 }
 
-.title-screen button:hover { background: #cfd4e4; }
+.choice:hover:not(:has(:disabled)) { border-color: var(--muted); }
+.choice:has(:checked) { border-color: var(--ink); background: var(--selected); box-shadow: inset 0 0 0 1px var(--ink); }
+.choice:has(:disabled) { opacity: 0.5; cursor: default; }
+/* The tile shows the state; the input stays for keyboards and screen readers. */
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice small { color: var(--muted); font-size: 0.85rem; }
 
-.title-screen button:focus-visible {
-  outline: 2px solid #f2f3f7;
-  outline-offset: 3px;
+/* ---------- Game screen ---------- */
+
+.game { position: relative; height: 100%; overflow: hidden; background: #000; }
+
+.hex-map { position: absolute; inset: 5.5rem 1.5rem 1.5rem; width: calc(100% - 3rem); height: calc(100% - 7rem); overflow: visible; }
+.hex-map polygon { fill: none; stroke: #8b93ab; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+
+.menu-button { position: absolute; top: 1rem; left: 1rem; z-index: 2; padding: 0 1.25rem; background: #000; }
+
+.status { position: absolute; top: 1rem; right: 1rem; display: flex; flex-direction: column; gap: 0.15rem; max-width: 60%; text-align: right; }
+.status span:not(.problem) { color: var(--muted); font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+
+.sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2rem;
+  width: min(20rem, 100%);
+  padding: 5.5rem 1.5rem 1.5rem;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+  overflow-y: auto;
 }
+
+.sidebar h2 { margin: 0 0 0.5rem; font-size: 1.1rem; font-weight: 600; }
+.sidebar .code { margin: 0 0 0.75rem; font-size: 2rem; font-weight: 600; letter-spacing: 0.12em; }
+.sidebar .hint { margin: 0.75rem 0 0; color: var(--muted); font-size: 0.95rem; line-height: 1.4; }
+.sidebar ol { margin: 0; padding-left: 1.5rem; line-height: 1.8; }
+.sidebar > button { margin-top: auto; }

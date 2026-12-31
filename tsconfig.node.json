@@ -1,0 +1,6 @@
+{
+  // The code that runs in Node: the Vite config, the local database and its tests.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "allowImportingTsExtensions": true, "types": ["node", "vite/client"] },
+  "include": ["vite.config.ts", "supabase"]
+}

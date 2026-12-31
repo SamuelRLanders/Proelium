@@ -1,13 +1,13 @@
 {
   "name": "proelium",
   "version": "1.0.0",
-  "description": "An online space strategy board game in the browser, inspired by Twilight Imperium.",
+  "description": "An online space strategy board game in the browser, heavily influenced by Twilight Imperium.",
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "node scripts/test.mjs"
   },
   "repository": {
     "type": "git",
@@ -23,6 +23,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
