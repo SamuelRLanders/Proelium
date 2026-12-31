@@ -59,7 +59,7 @@ export function GameScreen({ code, onNotInGame, onExit }: GameScreenProps) {
 
   return (
     <main className="game">
-      {game && <HexMap across={MAP_SIZES.find((m) => m.id === game.mapSize)!.across} />}
+      {game && <HexMap across={MAP_SIZES.find((m) => m.id === game.mapSize)!.across} keysActive={popup === null} />}
 
       <IconButton
         icon={menuOpen ? "close" : "menu"}
@@ -70,7 +70,6 @@ export function GameScreen({ code, onNotInGame, onExit }: GameScreenProps) {
       />
       {menuOpen && (
         <Sidebar
-          code={code}
           onInfo={game && (() => setPopup("info"))}
           onSwitchFaction={canSwitch ? () => setPopup("switch") : null}
           onExit={onExit}
@@ -91,7 +90,6 @@ export function GameScreen({ code, onNotInGame, onExit }: GameScreenProps) {
 }
 
 interface SidebarProps {
-  code: string;
   /** Null while the game is loading. */
   onInfo: (() => void) | null;
   /** Null when there is no faction to switch to. */
@@ -99,24 +97,12 @@ interface SidebarProps {
   onExit: () => void;
 }
 
-function Sidebar({ code, onInfo, onSwitchFaction, onExit }: SidebarProps) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => navigator.clipboard.writeText(code).then(() => setCopied(true), () => {});
-
+function Sidebar({ onInfo, onSwitchFaction, onExit }: SidebarProps) {
   return (
     <aside className="sidebar">
-      <p className="code">
-        <span aria-label="Game code">{code}</span>
-        {/* Browsers only allow copying on https pages and localhost. */}
-        {navigator.clipboard && (
-          <IconButton icon={copied ? "check" : "copy"} label={copied ? "Copied" : "Copy game code"} onClick={copy} />
-        )}
-      </p>
-      <div className="tools">
-        {onInfo && <IconButton icon="info" label="Game info" onClick={onInfo} />}
-        {onSwitchFaction && <IconButton icon="swap" label="Switch faction" onClick={onSwitchFaction} />}
-        <IconButton icon="exit" label="Exit to title" onClick={onExit} />
-      </div>
+      {onInfo && <IconButton icon="info" label="Game info" onClick={onInfo} />}
+      {onSwitchFaction && <IconButton icon="swap" label="Switch faction" onClick={onSwitchFaction} />}
+      <IconButton icon="exit" label="Exit to title" onClick={onExit} />
     </aside>
   );
 }

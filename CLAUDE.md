@@ -21,7 +21,7 @@ The `board-version` branch is a completely different game from `main`: an online
 
 ## Database
 
-- **Supabase** (Postgres). No project is connected yet.
+- **Supabase** (Postgres). A project is connected through `.env.local`, and the lobby migration has been run on it.
 - The lobby rules live once, as SQL functions in [supabase/migrations](supabase/migrations): `create_game`, `join_game`, `switch_faction`, `get_game`. Browsers can only call those; the tables have row level security with no policies. New internal functions must have `execute` revoked, because Supabase grants it by default.
 - A player is identified by a secret token, returned on joining and kept in localStorage by game code. There are no accounts, so a player can't move to another device yet.
 - **Local stand-in:** without `VITE_SUPABASE_URL` in `.env.local`, the dev server answers the same requests by running the same migrations in an in-memory Postgres (PGlite), as the `anon` role: [supabase/local.ts](supabase/local.ts). [supabase/lobby.test.ts](supabase/lobby.test.ts) tests the SQL the same way.
@@ -33,7 +33,7 @@ The `board-version` branch is a completely different game from `main`: an online
 - [src/gameSettings.ts](src/gameSettings.ts): the options, defaults and `settingsProblem`, which says why a game can't be generated yet. The limits are repeated in the migration's checks.
 - [src/api.ts](src/api.ts): calls the database functions with plain `fetch`. The game screen polls every 3 seconds.
 - [src/GameScreen.tsx](src/GameScreen.tsx) has the map, the status and the menu; its popups (game info, switch faction) are in [src/GamePopups.tsx](src/GamePopups.tsx).
-- [src/hexes.ts](src/hexes.ts) and [src/HexMap.tsx](src/HexMap.tsx): the map, as axial coordinates drawn in SVG. It follows from the map size, so nothing about it is stored yet.
+- [src/hexes.ts](src/hexes.ts) and [src/HexMap.tsx](src/HexMap.tsx): the map, as axial coordinates drawn in SVG. Drag or the arrow keys move it, the wheel or a pinch zooms. It follows from the map size, so nothing about it is stored yet.
 - After a game starts, nothing happens: there are no rounds or rules yet.
 
 ## Tech stack

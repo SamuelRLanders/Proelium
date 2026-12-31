@@ -146,6 +146,8 @@ legend { margin-bottom: 0.75rem; padding: 0; font-size: 1.1rem; font-weight: 600
 
 .game { position: relative; height: 100%; overflow: hidden; background: #000; }
 
+.map-area { position: absolute; inset: 0; cursor: grab; touch-action: none; user-select: none; }
+.map-area.dragging { cursor: grabbing; }
 .hex-map { position: absolute; inset: 5.5rem 1.5rem 1.5rem; width: calc(100% - 3rem); height: calc(100% - 7rem); overflow: visible; }
 .hex-map polygon { fill: none; stroke: #8b93ab; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 
@@ -159,17 +161,14 @@ legend { margin-bottom: 0.75rem; padding: 0; font-size: 1.1rem; font-weight: 600
   inset: 0 auto 0 0;
   z-index: 1;
   display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  width: 15rem;
+  align-items: flex-start;
+  gap: 0.75rem;
   padding: 5.5rem 1rem 1rem;
   border-right: 1px solid var(--line);
   background: var(--bg);
   overflow-y: auto;
 }
 
-.sidebar .code { display: flex; align-items: center; justify-content: space-between; margin: 0; font-size: 1.75rem; font-weight: 600; letter-spacing: 0.08em; }
-.sidebar .tools { display: flex; gap: 0.75rem; }
 
 /* ---------- Popups ---------- */
 
@@ -187,7 +186,6 @@ legend { margin-bottom: 0.75rem; padding: 0; font-size: 1.1rem; font-weight: 600
 .popup::backdrop { background: rgb(0 0 0 / 0.65); }
 .popup header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
 .popup h2 { margin: 0; font-size: 1.5rem; font-weight: 600; }
-.popup h3 { margin: 1.5rem 0 0.75rem; font-size: 1.1rem; font-weight: 600; }
 .popup fieldset { margin: 0; }
 .popup .actions { justify-content: flex-end; }
 
@@ -195,5 +193,6 @@ legend { margin-bottom: 0.75rem; padding: 0; font-size: 1.1rem; font-weight: 600
 .info dt { color: var(--muted); }
 .info dd { margin: 0; }
 .info .status-text span { display: block; color: var(--muted); }
-
-.popup ol { margin: 0; padding-left: 1.5rem; line-height: 1.8; }
+.info .code { display: flex; align-items: center; gap: 0.75rem; font-size: 1.5rem; font-weight: 600; letter-spacing: 0.08em; }
+.info dt:has(+ .code) { align-self: center; }
+.info ul { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }

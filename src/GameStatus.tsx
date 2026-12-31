@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
 import type { GameView } from "./api";
 
+interface GameStatusProps {
+  game: GameView;
+  clockOffset: number;
+  /** Also say how many players are still missing. */
+  showMissing?: boolean;
+}
+
 /** Whether the game has started and, if not, what it's waiting for. */
-export function GameStatus({ game, clockOffset }: { game: GameView; clockOffset: number }) {
+export function GameStatus({ game, clockOffset, showMissing = false }: GameStatusProps) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -14,7 +21,7 @@ export function GameStatus({ game, clockOffset }: { game: GameView; clockOffset:
     return (
       <>
         <strong>Not started</strong>
-        <span>Waiting for {missing} more {missing === 1 ? "player" : "players"}</span>
+        {showMissing && <span>Waiting for {missing} more {missing === 1 ? "player" : "players"}</span>}
       </>
     );
   }
